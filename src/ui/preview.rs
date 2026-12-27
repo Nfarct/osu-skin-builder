@@ -1,0 +1,1381 @@
+use std::time::Duration;
+
+use eframe::egui::{self, Align2, Color32, Id, Pos2, Rect, Sense, Shape, Stroke, Vec2};
+use osu_skin_builder::core::{
+    model::{BackgroundMode, Category, PreviewTab, Project},
+    preview::{
+        DEMO_DURATION, LOGICAL_HEIGHT, LOGICAL_WIDTH, SceneTransform, approach_scale,
+        circle_radius, cubic_point, digit_advance, hit_alpha, hit_circle_overlap,
+        hit_digit_element,
+    },
+    preview_engine::{EvaluatedScene, HitObjectKind, PreviewMode},
+    registry,
+};
+
+use super::{
+    motion::{Motion, TextureMix, timing},
+    preview_session::PreviewSession,
+    texture::{AssetKey, TextureCache, TextureSnapshot},
+    theme,
+};
+
+const SLIDER_PATH: [[f32; 2]; 4] = [
+    [72.0, 250.0],
+    [126.0, 328.0],
+    [230.0, 326.0],
+    [292.0, 238.0],
+];
+
+#[derive(Debug)]
+pub struct Playback {
+    pub playing: bool,
+    pub time: f32,
+    pub zoom: Option<f32>,
+    last_frame: Option<f64>,
+}
+
+impl Default for Playback {
+    fn default() -> Self {
+        Self {
+            playing: true,
+            time: 0.0,
+            zoom: None,
+            last_frame: None,
+        }
+    }
+}
+
+impl Playback {
+    pub fn advance(&mut self, context: &egui::Context, speed: f32) {
+        let now = context.input(|input| input.time);
+        let elapsed = self
+            .last_frame
+            .map_or(0.0, |last| (now - last).clamp(0.0, 0.1));
+        self.last_frame = Some(now);
+        if self.playing {
+            self.time = (self.time + elapsed as f32 * speed.clamp(0.1, 2.0)) % DEMO_DURATION;
+            context.request_repaint_after(Duration::from_millis(16));
+        }
+    }
+
+    pub fn replay(&mut self) {
+        self.time = 0.0;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn show(
+    ui: &mut egui::Ui,
+    context: &egui::Context,
+    project: &Project,
+    tab: PreviewTab,
+    session: Option<&PreviewSession>,
+    textures: &mut TextureCache,
+    motion: &mut Motion,
+    playback: &mut Playback,
+    decorative_effects: bool,
+) {
+    let size = ui.available_size().max(Vec2::splat(1.0));
+    let (allocated, _) = ui.allocate_exact_size(size, Sense::hover());
+    let rect = allocated.intersect(context.screen_rect());
+    let transform = SceneTransform::fit([rect.width(), rect.height()], playback.zoom);
+    let evaluated = session.and_then(PreviewSession::evaluated_scene);
+    let real_time = session
+        .filter(|session| session.state.mode != PreviewMode::Layout)
+        .map(|session| session.state.time as f32 / 1000.0);
+    let real_playing = session
+        .filter(|session| session.state.mode != PreviewMode::Layout)
+        .map(|session| session.state.playing);
+    let mut renderer = Renderer {
+        context,
+        painter: ui.painter_at(rect),
+        project,
+        textures,
+        motion,
+        rect,
+        transform,
+        time: real_time.unwrap_or(playback.time),
+        playing: real_playing.unwrap_or(playback.playing),
+        session,
+        evaluated,
+        decorative_effects,
+    };
+    renderer.background();
+    match tab {
+        PreviewTab::Gameplay if renderer.evaluated.is_some() => renderer.map_gameplay(),
+        PreviewTab::Gameplay => renderer.gameplay(),
+        PreviewTab::Spinner => renderer.spinner(),
+        PreviewTab::SongSelect => renderer.song_select(),
+        PreviewTab::Results => renderer.results(),
+        PreviewTab::PauseFail => renderer.pause_fail(),
+        PreviewTab::Mods => renderer.mods(),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum NumberAlign {
+    Left,
+    Center,
+    Right,
+}
+
+struct Renderer<'a> {
+    context: &'a egui::Context,
+    painter: egui::Painter,
+    project: &'a Project,
+    textures: &'a mut TextureCache,
+    motion: &'a mut Motion,
+    rect: Rect,
+    transform: SceneTransform,
+    time: f32,
+    playing: bool,
+    session: Option<&'a PreviewSession>,
+    evaluated: Option<EvaluatedScene<'a>>,
+    decorative_effects: bool,
+}
+
+impl Renderer<'_> {
+    fn background(&mut self) {
+        let target = match self.project.preview.background {
+            BackgroundMode::Dark => theme::PREVIEW_DARK,
+            BackgroundMode::Medium => theme::PREVIEW_MEDIUM,
+            BackgroundMode::Custom => Color32::from_rgb(24, 24, 28),
+        };
+        let colour = self.motion.colour(
+            self.context,
+            Id::new(("preview", "background_colour")),
+            target,
+            timing::CONTROL,
+        );
+        self.painter.rect_filled(self.rect, 0.0, colour);
+        if let Some(path) = self
+            .session
+            .filter(|session| session.state.mode != PreviewMode::Layout)
+            .and_then(PreviewSession::background_path)
+        {
+            let key = AssetKey::standalone(path);
+            let ready = matches!(
+                self.textures.state(self.context, &key),
+                TextureSnapshot::Ready(_)
+            );
+            let mix = self.motion.texture(
+                self.context,
+                Id::new(("preview", "beatmap_background")),
+                Some(&key),
+                ready,
+            );
+            if !self.paint_background(&mix) && mix.previous.is_none() {
+                self.scene_message("Загрузка фона карты…");
+            }
+            let dim = self.project.preview.background_dim.clamp(0.0, 1.0);
+            self.painter.rect_filled(
+                self.rect,
+                0.0,
+                Color32::from_black_alpha((dim * 220.0) as u8),
+            );
+            return;
+        }
+        if self.project.preview.background == BackgroundMode::Custom {
+            if let Some(path) = &self.project.preview.custom_background {
+                let key = AssetKey::standalone(path.clone());
+                let ready = matches!(
+                    self.textures.state(self.context, &key),
+                    TextureSnapshot::Ready(_)
+                );
+                let mix = self.motion.texture(
+                    self.context,
+                    Id::new(("preview", "custom_background")),
+                    Some(&key),
+                    ready,
+                );
+                if !self.paint_background(&mix) && mix.previous.is_none() {
+                    let message = match self.textures.state(self.context, &key) {
+                        TextureSnapshot::Failed(_) => "Не удалось загрузить выбранный фон",
+                        _ => "Загрузка фона…",
+                    };
+                    self.scene_message(message);
+                }
+            } else {
+                self.scene_message("Выберите изображение для фона");
+            }
+        }
+        let dim = self.project.preview.background_dim.clamp(0.0, 1.0);
+        self.painter.rect_filled(
+            self.rect,
+            0.0,
+            Color32::from_black_alpha((dim * 220.0) as u8),
+        );
+    }
+
+    fn paint_background(&self, mix: &TextureMix) -> bool {
+        let mut drawn = false;
+        for (key, alpha) in [
+            (&mix.previous, 1.0 - mix.progress),
+            (&mix.current, mix.progress),
+        ] {
+            if let Some(key) = key
+                && let Some(texture) = self.textures.get(self.context, key)
+            {
+                self.painter.image(
+                    texture.id(),
+                    cover_rect(self.rect, texture.size_vec2()),
+                    uv_rect(),
+                    Color32::from_white_alpha((alpha * 255.0) as u8),
+                );
+                drawn = true;
+            }
+        }
+        drawn
+    }
+
+    fn scene_message(&self, message: &str) {
+        self.painter.text(
+            self.rect.center(),
+            Align2::CENTER_CENTER,
+            message,
+            theme::body_font(theme::type_scale::BODY),
+            theme::TEXT_SECONDARY,
+        );
+    }
+
+    fn screen(&self, point: [f32; 2]) -> Pos2 {
+        let point = self.transform.screen_point(point);
+        self.rect.min + Vec2::new(point[0], point[1])
+    }
+
+    fn playfield(&self, point: [f32; 2]) -> Pos2 {
+        let point = self.transform.playfield_point(point);
+        self.rect.min + Vec2::new(point[0], point[1])
+    }
+
+    fn length(&self, value: f32) -> f32 {
+        value * self.transform.scale
+    }
+
+    fn gameplay(&mut self) {
+        let radius = circle_radius(self.project.preview.circle_size);
+        let colours = self.combo_colours();
+        let first = rgb(colours.first().copied().unwrap_or([255, 102, 171]));
+        let second = rgb(colours.get(1).copied().unwrap_or([102, 204, 255]));
+        let third = rgb(colours.get(2).copied().unwrap_or([140, 102, 255]));
+        let objects = [
+            ([74.0, 70.0], 1, 1.40, first),
+            ([190.0, 58.0], 2, 2.00, second),
+            ([272.0, 116.0], 3, 2.60, third),
+            ([414.0, 66.0], 4, 3.55, second),
+            ([450.0, 156.0], 5, 4.15, third),
+            ([402.0, 246.0], 6, 4.75, first),
+        ];
+        let scene_alpha = ((DEMO_DURATION - self.time) / 0.38).clamp(0.0, 1.0);
+
+        if self.project.preview.show_slider {
+            self.slider(radius, first, scene_alpha);
+        }
+        if self.project.preview.show_approach {
+            for (position, _, hit, colour) in objects {
+                self.approach(position, hit, radius, colour, scene_alpha);
+            }
+            if self.project.preview.show_slider {
+                self.approach(SLIDER_PATH[0], 3.05, radius, first, scene_alpha);
+            }
+        }
+        for (position, number, hit, colour) in objects {
+            self.hit_object(position, number, hit, radius, colour, scene_alpha);
+        }
+        if self.project.preview.show_slider {
+            self.hit_object(SLIDER_PATH[0], 7, 3.05, radius, first, scene_alpha);
+            self.slider_ball(radius, scene_alpha);
+            self.reverse_arrow(radius, scene_alpha);
+        }
+        if self.project.preview.show_hud {
+            self.hud(scene_alpha);
+        }
+        self.cursor();
+        if !self.has_selection(&[Category::Gameplay, Category::Numbers, Category::Cursor]) {
+            self.painter.text(
+                self.screen([LOGICAL_WIDTH * 0.5, LOGICAL_HEIGHT - 18.0]),
+                Align2::CENTER_CENTER,
+                "Стандартный fallback · выберите источники элементов",
+                theme::body_font(self.length(11.0).max(10.0)),
+                theme::TEXT_TERTIARY,
+            );
+        }
+    }
+
+    fn map_gameplay(&mut self) {
+        let Some(scene) = self.evaluated.take() else {
+            return;
+        };
+        let Some(map) = self.session.and_then(PreviewSession::current_map) else {
+            return;
+        };
+        let radius = circle_radius(map.difficulty.circle_size);
+        let colours = if map.combo_colours.is_empty() {
+            self.combo_colours()
+        } else {
+            map.combo_colours.clone()
+        };
+        let colour = |index: usize| {
+            rgb(colours
+                .get(index % colours.len().max(1))
+                .copied()
+                .unwrap_or([255, 102, 171]))
+        };
+
+        for evaluated in &scene.objects {
+            let HitObjectKind::Slider(slider) = &evaluated.object.kind else {
+                continue;
+            };
+            let points: Vec<Pos2> = slider
+                .path
+                .samples()
+                .iter()
+                .map(|point| self.playfield(*point))
+                .collect();
+            if points.len() < 2 {
+                continue;
+            }
+            let tint = with_alpha(colour(evaluated.object.combo_colour), evaluated.alpha);
+            self.painter.add(Shape::line(
+                points.clone(),
+                Stroke::new(
+                    self.length(radius * 2.0),
+                    with_alpha(Color32::WHITE, evaluated.alpha * 0.9),
+                ),
+            ));
+            self.painter.add(Shape::line(
+                points,
+                Stroke::new(
+                    self.length(radius * 1.72),
+                    Color32::from_rgba_unmultiplied(30, 30, 36, (evaluated.alpha * 240.0) as u8),
+                ),
+            ));
+            if self.project.preview.show_approach {
+                if let Some(scale) = evaluated.approach_scale {
+                    self.map_approach(
+                        self.playfield(evaluated.object.position),
+                        radius * 2.0 * scale,
+                        tint,
+                    );
+                }
+            }
+        }
+
+        for evaluated in &scene.objects {
+            let tint = with_alpha(colour(evaluated.object.combo_colour), evaluated.alpha);
+            let centre = self.playfield(evaluated.object.position);
+            match &evaluated.object.kind {
+                HitObjectKind::Circle | HitObjectKind::Slider(_) => {
+                    let diameter = radius * 2.0;
+                    if !self.draw_asset("hitcircle", centre, diameter, tint, 0.0) {
+                        self.painter
+                            .circle_filled(centre, self.length(radius * 0.94), tint);
+                    }
+                    if !self.draw_asset(
+                        "hitcircleoverlay",
+                        centre,
+                        diameter,
+                        Color32::from_white_alpha((evaluated.alpha * 255.0) as u8),
+                        0.0,
+                    ) {
+                        self.painter.circle_stroke(
+                            centre,
+                            self.length(radius * 0.96),
+                            Stroke::new(self.length(2.0).max(1.0), tint),
+                        );
+                    }
+                    let number_rect =
+                        Rect::from_center_size(centre, Vec2::splat(self.length(diameter * 0.49)));
+                    if !self.draw_number(
+                        hit_digit_element(self.project),
+                        &evaluated.object.combo_number.to_string(),
+                        number_rect,
+                        Color32::from_white_alpha((evaluated.alpha * 255.0) as u8),
+                        NumberAlign::Center,
+                        hit_circle_overlap(self.project),
+                    ) {
+                        self.painter.text(
+                            centre,
+                            Align2::CENTER_CENTER,
+                            evaluated.object.combo_number.to_string(),
+                            theme::mono_font(self.length(diameter * 0.45).max(8.0)),
+                            Color32::from_white_alpha((evaluated.alpha * 255.0) as u8),
+                        );
+                    }
+                    if matches!(evaluated.object.kind, HitObjectKind::Circle)
+                        && self.project.preview.show_approach
+                    {
+                        if let Some(scale) = evaluated.approach_scale {
+                            self.map_approach(centre, diameter * scale, tint);
+                        }
+                    }
+                }
+                HitObjectKind::Spinner => {
+                    let centre = self.screen([320.0, 240.0]);
+                    let size = Vec2::splat(self.length(360.0));
+                    let tint = Color32::from_white_alpha((evaluated.alpha * 255.0) as u8);
+                    if !self.draw_image_centred("spinner-circle", centre, size, tint) {
+                        self.painter.circle_stroke(
+                            centre,
+                            self.length(160.0),
+                            Stroke::new(self.length(12.0).max(1.0), tint),
+                        );
+                    }
+                }
+            }
+            if let HitObjectKind::Slider(_) = &evaluated.object.kind {
+                if scene.time >= evaluated.object.start_time
+                    && scene.time <= evaluated.object.end_time
+                {
+                    let ball = self.playfield(evaluated.position);
+                    self.draw_animated(
+                        "sliderfollowcircle",
+                        ball,
+                        radius * 2.45,
+                        Color32::from_white_alpha((evaluated.alpha * 190.0) as u8),
+                    );
+                    if !self.draw_animated(
+                        "sliderb",
+                        ball,
+                        radius * 1.82,
+                        Color32::from_white_alpha((evaluated.alpha * 255.0) as u8),
+                    ) {
+                        self.painter.circle_filled(
+                            ball,
+                            self.length(radius * 0.84),
+                            Color32::from_white_alpha((evaluated.alpha * 255.0) as u8),
+                        );
+                    }
+                }
+            }
+        }
+        if let Some(cursor) = scene.cursor {
+            self.replay_cursor(cursor.position, cursor.keys != 0);
+        }
+    }
+
+    fn map_approach(&mut self, centre: Pos2, diameter: f32, tint: Color32) {
+        if !self.draw_asset("approachcircle", centre, diameter, tint, 0.0) {
+            self.painter.circle_stroke(
+                centre,
+                self.length(diameter * 0.5),
+                Stroke::new(self.length(2.0).max(1.0), tint),
+            );
+        }
+    }
+
+    fn approach(&mut self, position: [f32; 2], hit: f32, radius: f32, colour: Color32, scene: f32) {
+        let before = hit - self.time;
+        if !(0.0..=0.85).contains(&before) {
+            return;
+        }
+        let diameter = radius * 2.0 * approach_scale(before);
+        let alpha = ((0.85 - before) / 0.2).clamp(0.25, 1.0) * scene;
+        let tint = with_alpha(colour, alpha * 0.9);
+        if !self.draw_asset(
+            "approachcircle",
+            self.playfield(position),
+            diameter,
+            tint,
+            0.0,
+        ) {
+            self.painter.circle_stroke(
+                self.playfield(position),
+                self.length(diameter * 0.5),
+                Stroke::new(self.length(2.4).max(1.0), tint),
+            );
+        }
+    }
+
+    fn hit_object(
+        &mut self,
+        position: [f32; 2],
+        number: u32,
+        hit: f32,
+        radius: f32,
+        colour: Color32,
+        scene: f32,
+    ) {
+        let age = self.time - hit;
+        let alpha = if age >= 0.0 { hit_alpha(age) } else { 1.0 } * scene;
+        if alpha <= 0.001 {
+            return;
+        }
+        let scale = if age >= 0.0 {
+            1.0 - (age / 0.18).clamp(0.0, 1.0) * 0.07
+        } else {
+            1.0
+        };
+        let centre = self.playfield(position);
+        let diameter = radius * 2.0 * scale;
+        if !self.draw_asset(
+            "hitcircle",
+            centre,
+            diameter,
+            with_alpha(colour, alpha),
+            0.0,
+        ) {
+            self.painter.circle_filled(
+                centre,
+                self.length(diameter * 0.47),
+                with_alpha(colour, alpha * 0.82),
+            );
+        }
+        if !self.draw_asset(
+            "hitcircleoverlay",
+            centre,
+            diameter,
+            Color32::from_white_alpha((alpha * 255.0) as u8),
+            0.0,
+        ) {
+            self.painter.circle_stroke(
+                centre,
+                self.length(diameter * 0.48),
+                Stroke::new(
+                    self.length(2.8).max(1.0),
+                    Color32::from_white_alpha((alpha * 235.0) as u8),
+                ),
+            );
+        }
+        let number_height = diameter * 0.49;
+        let rect = Rect::from_center_size(centre, Vec2::splat(self.length(number_height)));
+        if !self.draw_number(
+            hit_digit_element(self.project),
+            &number.to_string(),
+            rect,
+            Color32::from_white_alpha((alpha * 255.0) as u8),
+            NumberAlign::Center,
+            hit_circle_overlap(self.project),
+        ) {
+            self.painter.text(
+                centre,
+                Align2::CENTER_CENTER,
+                number.to_string(),
+                theme::mono_font(self.length(number_height).max(10.0)),
+                Color32::from_white_alpha((alpha * 255.0) as u8),
+            );
+        }
+    }
+
+    fn slider(&mut self, radius: f32, colour: Color32, scene: f32) {
+        let alpha = if self.time > 5.35 {
+            ((DEMO_DURATION - self.time) / 0.65).clamp(0.0, 1.0)
+        } else {
+            1.0
+        } * scene;
+        let points: Vec<Pos2> = (0..=72)
+            .map(|index| self.playfield(cubic_point(SLIDER_PATH, index as f32 / 72.0)))
+            .collect();
+        let outer = self.length(radius * 1.94);
+        let border = self.length(radius * 1.82);
+        let inner = self.length(radius * 1.58);
+        self.painter.add(Shape::line(
+            points.clone(),
+            Stroke::new(outer, Color32::from_black_alpha((alpha * 205.0) as u8)),
+        ));
+        self.painter.add(Shape::line(
+            points.clone(),
+            Stroke::new(border, with_alpha(colour, alpha * 0.84)),
+        ));
+        self.painter.add(Shape::line(
+            points,
+            Stroke::new(
+                inner,
+                Color32::from_rgba_unmultiplied(25, 25, 31, (alpha * 245.0) as u8),
+            ),
+        ));
+        for (position, number) in [(SLIDER_PATH[0], 0), (SLIDER_PATH[3], 1)] {
+            let centre = self.playfield(position);
+            self.painter.circle_filled(
+                centre,
+                self.length(radius * 0.79),
+                Color32::from_rgba_unmultiplied(25, 25, 31, (alpha * 245.0) as u8),
+            );
+            self.painter.circle_stroke(
+                centre,
+                self.length(radius * 0.91),
+                Stroke::new(self.length(2.0), with_alpha(colour, alpha * 0.84)),
+            );
+            let _ = number;
+        }
+        if self.decorative_effects && self.element_available("sliderscorepoint") {
+            for t in [0.25, 0.5, 0.75] {
+                self.draw_asset(
+                    "sliderscorepoint",
+                    self.playfield(cubic_point(SLIDER_PATH, t)),
+                    radius * 0.25,
+                    Color32::from_white_alpha((alpha * 210.0) as u8),
+                    0.0,
+                );
+            }
+        }
+    }
+
+    fn slider_ball(&mut self, radius: f32, scene: f32) {
+        let progress = if self.time < 3.0 {
+            0.0
+        } else if self.time <= 4.25 {
+            (self.time - 3.0) / 1.25
+        } else if self.time <= 4.55 {
+            1.0
+        } else if self.time <= 5.65 {
+            1.0 - (self.time - 4.55) / 1.1
+        } else {
+            0.0
+        };
+        if !(3.0..=5.7).contains(&self.time) {
+            return;
+        }
+        let position = self.playfield(cubic_point(SLIDER_PATH, progress));
+        self.draw_animated(
+            "sliderfollowcircle",
+            position,
+            radius * 2.45,
+            Color32::from_white_alpha((scene * 190.0) as u8),
+        );
+        if !self.draw_animated(
+            "sliderb",
+            position,
+            radius * 1.82,
+            Color32::from_white_alpha((scene * 255.0) as u8),
+        ) {
+            self.painter.circle_filled(
+                position,
+                self.length(radius * 0.84),
+                Color32::from_rgb(245, 243, 246).gamma_multiply(scene),
+            );
+            self.painter.circle_filled(
+                position,
+                self.length(radius * 0.58),
+                Color32::from_rgb(72, 67, 78).gamma_multiply(scene),
+            );
+        }
+    }
+
+    fn reverse_arrow(&mut self, radius: f32, scene: f32) {
+        let end = SLIDER_PATH[3];
+        let previous = cubic_point(SLIDER_PATH, 0.98);
+        let angle = (end[1] - previous[1]).atan2(end[0] - previous[0]);
+        let centre = self.playfield(end);
+        if !self.draw_asset(
+            "reversearrow",
+            centre,
+            radius * 1.8,
+            Color32::from_white_alpha((scene * 255.0) as u8),
+            angle,
+        ) {
+            let direction = Vec2::angled(angle);
+            let side = Vec2::angled(angle + std::f32::consts::FRAC_PI_2);
+            let tip = centre + direction * self.length(radius * 0.65);
+            let base = centre - direction * self.length(radius * 0.35);
+            self.painter.add(Shape::convex_polygon(
+                vec![
+                    tip,
+                    base + side * self.length(radius * 0.48),
+                    base - side * self.length(radius * 0.48),
+                ],
+                Color32::from_white_alpha((scene * 230.0) as u8),
+                Stroke::NONE,
+            ));
+        }
+    }
+
+    fn hud(&mut self, scene: f32) {
+        let hits = [1.40, 2.00, 2.60, 3.05, 3.55, 4.15, 4.75]
+            .into_iter()
+            .filter(|hit| self.time >= *hit)
+            .count();
+        let score = 298000 + hits as u32 * 731;
+        let score_rect = Rect::from_min_size(
+            self.screen([452.0, 14.0]),
+            Vec2::new(self.length(174.0), self.length(28.0)),
+        );
+        if !self.draw_number(
+            "score",
+            &format!("{score:08}"),
+            score_rect,
+            Color32::from_white_alpha((scene * 245.0) as u8),
+            NumberAlign::Right,
+            0.0,
+        ) {
+            self.painter.text(
+                score_rect.right_center(),
+                Align2::RIGHT_CENTER,
+                format!("{score:08}"),
+                theme::mono_font(self.length(23.0).max(11.0)),
+                Color32::from_white_alpha((scene * 245.0) as u8),
+            );
+        }
+        let combo_rect = Rect::from_min_size(
+            self.screen([14.0, 428.0]),
+            Vec2::new(self.length(126.0), self.length(36.0)),
+        );
+        let combo = if self.time > 5.65 { 0 } else { hits };
+        if !self.draw_number(
+            "combo",
+            &combo.to_string(),
+            combo_rect,
+            Color32::from_white_alpha((scene * 245.0) as u8),
+            NumberAlign::Left,
+            0.0,
+        ) {
+            self.painter.text(
+                combo_rect.left_center(),
+                Align2::LEFT_CENTER,
+                format!("{combo}x"),
+                theme::mono_font(self.length(28.0).max(12.0)),
+                Color32::from_white_alpha((scene * 245.0) as u8),
+            );
+        } else {
+            self.draw_asset(
+                "score-x",
+                combo_rect.left_center() + Vec2::new(self.length(34.0), 0.0),
+                18.0,
+                Color32::from_white_alpha((scene * 245.0) as u8),
+                0.0,
+            );
+        }
+        let accuracy_rect = Rect::from_min_size(
+            self.screen([534.0, 48.0]),
+            Vec2::new(self.length(92.0), self.length(19.0)),
+        );
+        if !self.draw_number(
+            "score",
+            "100",
+            accuracy_rect,
+            Color32::from_white_alpha((scene * 200.0) as u8),
+            NumberAlign::Right,
+            0.0,
+        ) {
+            self.painter.text(
+                accuracy_rect.right_center(),
+                Align2::RIGHT_CENTER,
+                "100%",
+                theme::mono_font(self.length(14.0).max(10.0)),
+                Color32::from_white_alpha((scene * 200.0) as u8),
+            );
+        }
+        self.draw_asset(
+            "inputoverlay-key",
+            self.screen([600.0, 444.0]),
+            24.0,
+            Color32::from_white_alpha((scene * 180.0) as u8),
+            0.0,
+        );
+    }
+
+    fn cursor(&mut self) {
+        let position = if self.time < 2.8 {
+            let segment = (self.time / 0.7).floor() as usize;
+            let local = (self.time % 0.7) / 0.7;
+            let points = [
+                [74.0, 70.0],
+                [190.0, 58.0],
+                [272.0, 116.0],
+                [414.0, 66.0],
+                [450.0, 156.0],
+            ];
+            let a = points[segment.min(points.len() - 1)];
+            let b = points[(segment + 1).min(points.len() - 1)];
+            [a[0] + (b[0] - a[0]) * local, a[1] + (b[1] - a[1]) * local]
+        } else {
+            cubic_point(SLIDER_PATH, ((self.time - 3.0) / 2.65).clamp(0.0, 1.0))
+        };
+        let centre = self.playfield(position);
+        if self.decorative_effects {
+            self.draw_asset(
+                "cursortrail",
+                centre - Vec2::new(self.length(9.0), self.length(7.0)),
+                24.0,
+                Color32::from_white_alpha(80),
+                0.0,
+            );
+        }
+        if !self.draw_asset("cursor", centre, 28.0, Color32::WHITE, 0.0) {
+            self.painter
+                .circle_filled(centre, self.length(5.0), Color32::WHITE);
+            self.painter.circle_stroke(
+                centre,
+                self.length(8.0),
+                Stroke::new(self.length(1.4), Color32::from_black_alpha(180)),
+            );
+        }
+    }
+
+    fn replay_cursor(&mut self, position: [f32; 2], pressed: bool) {
+        let centre = self.playfield(position);
+        if pressed {
+            self.draw_asset(
+                "cursormiddle",
+                centre,
+                24.0,
+                Color32::from_white_alpha(180),
+                0.0,
+            );
+        }
+        if !self.draw_asset("cursor", centre, 32.0, Color32::WHITE, 0.0) {
+            self.painter
+                .circle_filled(centre, self.length(5.0), Color32::WHITE);
+            self.painter.circle_stroke(
+                centre,
+                self.length(8.0),
+                Stroke::new(self.length(1.4), Color32::from_black_alpha(180)),
+            );
+        }
+    }
+
+    fn spinner(&mut self) {
+        self.draw_image("spinner-background", self.rect, Color32::WHITE, false);
+        let centre = self.rect.center();
+        let size = self.rect.height().min(self.rect.width()) * 0.65;
+        self.draw_image_centred(
+            "spinner-approachcircle",
+            centre,
+            Vec2::splat(size * 1.2),
+            Color32::WHITE,
+        );
+        self.draw_image_centred("spinner-circle", centre, Vec2::splat(size), Color32::WHITE);
+        self.draw_animated(
+            "spinner-spin",
+            centre,
+            size * 0.35 / self.transform.scale,
+            Color32::WHITE,
+        );
+        self.draw_image(
+            "spinner-metre",
+            Rect::from_min_size(
+                self.rect.left_bottom() + Vec2::new(20.0, -58.0),
+                Vec2::new(self.rect.width() - 40.0, 24.0),
+            ),
+            Color32::WHITE,
+            true,
+        );
+        self.draw_image_centred("spinner-osu", centre, Vec2::splat(58.0), Color32::WHITE);
+        self.draw_image_centred(
+            "spinner-rpm",
+            self.rect.center_bottom() - Vec2::new(0.0, 30.0),
+            Vec2::new(110.0, 28.0),
+            Color32::WHITE,
+        );
+        self.empty_hint(&[Category::Spinner]);
+    }
+
+    fn song_select(&mut self) {
+        self.draw_image(
+            "menu-background",
+            self.rect,
+            Color32::from_white_alpha(130),
+            true,
+        );
+        for row in 0..3 {
+            let panel = Rect::from_min_size(
+                self.rect.min
+                    + Vec2::new(
+                        self.rect.width() * (0.10 + row as f32 * 0.018),
+                        24.0 + row as f32 * 64.0,
+                    ),
+                Vec2::new(self.rect.width() * 0.80, 54.0),
+            );
+            self.draw_image("song-panel", panel, Color32::WHITE, true);
+            for star in 0..4 {
+                self.draw_image_centred(
+                    "star",
+                    panel.left_bottom() + Vec2::new(18.0 + star as f32 * 16.0, -10.0),
+                    Vec2::splat(12.0),
+                    Color32::WHITE,
+                );
+            }
+        }
+        let labels = [
+            "selection-mode",
+            "selection-mods",
+            "selection-random",
+            "selection-options",
+        ];
+        let width = (self.rect.width() - 32.0) / labels.len() as f32;
+        for (index, id) in labels.into_iter().enumerate() {
+            let button = Rect::from_min_size(
+                self.rect.left_bottom() + Vec2::new(16.0 + width * index as f32, -64.0),
+                Vec2::new(width - 6.0, 44.0),
+            );
+            self.draw_image(id, button, Color32::WHITE, true);
+        }
+        self.empty_hint(&[Category::SongSelect, Category::Menu]);
+    }
+
+    fn results(&mut self) {
+        let panel = Rect::from_center_size(
+            self.rect.center(),
+            Vec2::new(self.rect.width() * 0.86, self.rect.height() * 0.76),
+        );
+        self.draw_image("ranking-panel", panel, Color32::WHITE, true);
+        self.draw_image(
+            "ranking-title",
+            Rect::from_min_size(
+                panel.min + Vec2::new(24.0, 16.0),
+                Vec2::new(panel.width() * 0.45, 36.0),
+            ),
+            Color32::WHITE,
+            true,
+        );
+        self.draw_image(
+            "ranking-graph",
+            Rect::from_min_size(
+                panel.min + Vec2::new(24.0, 70.0),
+                Vec2::new(panel.width() * 0.50, panel.height() * 0.42),
+            ),
+            Color32::WHITE,
+            true,
+        );
+        self.draw_image("ranking-perfect", panel, Color32::WHITE, true);
+        for (offset, grade) in [
+            (0.0, "ranking-X"),
+            (58.0, "ranking-S"),
+            (116.0, "ranking-A"),
+        ] {
+            self.draw_image_centred(
+                grade,
+                panel.right_top() + Vec2::new(-58.0, 58.0 + offset),
+                Vec2::splat(64.0),
+                Color32::WHITE,
+            );
+        }
+        self.empty_hint(&[Category::Results]);
+    }
+
+    fn pause_fail(&mut self) {
+        self.draw_image(
+            "fail-background",
+            self.rect,
+            Color32::from_white_alpha(150),
+            true,
+        );
+        self.draw_image("pause-overlay", self.rect, Color32::WHITE, true);
+        self.draw_image("fail-overlay", self.rect, Color32::WHITE, true);
+        for (index, id) in ["pause-continue", "pause-retry", "pause-back", "pause-quit"]
+            .into_iter()
+            .enumerate()
+        {
+            let button = Rect::from_center_size(
+                self.rect.center() + Vec2::new(0.0, (index as f32 - 1.5) * 54.0),
+                Vec2::new(self.rect.width() * 0.48, 44.0),
+            );
+            self.draw_image(id, button, Color32::WHITE, true);
+        }
+        self.empty_hint(&[Category::PauseFail]);
+    }
+
+    fn mods(&mut self) {
+        let selected: Vec<_> = registry::elements_in(Category::Mods)
+            .filter(|element| self.project.selected_source(element.id).is_some())
+            .collect();
+        let columns = 8;
+        let cell = ((self.rect.width() - 40.0) / columns as f32).min(66.0);
+        for (index, element) in selected.iter().enumerate() {
+            let centre = self.rect.left_top()
+                + Vec2::new(
+                    28.0 + (index % columns) as f32 * cell,
+                    36.0 + (index / columns) as f32 * cell,
+                );
+            self.draw_image_centred(element.id, centre, Vec2::splat(cell - 12.0), Color32::WHITE);
+        }
+        self.empty_hint(&[Category::Mods]);
+    }
+
+    fn element_available(&self, id: &str) -> bool {
+        self.project.selected_source(id).is_some_and(|source| {
+            registry::element_by_id(id)
+                .is_some_and(|element| registry::resolve(source, element).available)
+        })
+    }
+
+    fn has_selection(&self, categories: &[Category]) -> bool {
+        categories.iter().any(|category| {
+            registry::elements_in(*category).any(|element| {
+                self.project
+                    .selected_source(element.id)
+                    .is_some_and(|source| registry::resolve(source, element).available)
+            })
+        })
+    }
+
+    fn empty_hint(&self, categories: &[Category]) {
+        if !self.has_selection(categories) {
+            self.scene_message("Выберите элементы для этого предпросмотра");
+        }
+    }
+
+    fn combo_colours(&self) -> Vec<[u8; 3]> {
+        self.project
+            .selected_source(registry::INI_COLOURS)
+            .or_else(|| self.project.selected_source(registry::INI_GENERAL))
+            .and_then(|source| source.ini.as_ref())
+            .map(|ini| ini.combo_colours.clone())
+            .unwrap_or_default()
+    }
+
+    fn draw_image_centred(&mut self, id: &str, centre: Pos2, size: Vec2, tint: Color32) -> bool {
+        self.draw_image(id, Rect::from_center_size(centre, size), tint, true)
+    }
+
+    fn draw_asset(
+        &mut self,
+        id: &str,
+        centre: Pos2,
+        logical_size: f32,
+        tint: Color32,
+        rotation: f32,
+    ) -> bool {
+        let Some(key) = self.asset(id) else {
+            return false;
+        };
+        let ready = matches!(
+            self.textures.state(self.context, &key),
+            TextureSnapshot::Ready(_)
+        );
+        let mix = self.motion.texture(
+            self.context,
+            Id::new(("gameplay_sprite", id)),
+            Some(&key),
+            ready,
+        );
+        self.paint_mix(
+            &mix,
+            centre,
+            logical_size,
+            reference_canvas(id),
+            tint,
+            rotation,
+        )
+    }
+
+    fn paint_mix(
+        &mut self,
+        mix: &TextureMix,
+        centre: Pos2,
+        logical_size: f32,
+        reference: f32,
+        tint: Color32,
+        rotation: f32,
+    ) -> bool {
+        let mut drawn = false;
+        if let Some(previous) = &mix.previous {
+            drawn |= self.paint_file(
+                previous,
+                centre,
+                logical_size,
+                reference,
+                with_alpha(tint, 1.0 - mix.progress),
+                rotation,
+            );
+        }
+        if let Some(current) = &mix.current {
+            drawn |= self.paint_file(
+                current,
+                centre,
+                logical_size,
+                reference,
+                with_alpha(tint, mix.progress),
+                rotation,
+            );
+        }
+        drawn
+    }
+
+    fn paint_file(
+        &mut self,
+        key: &AssetKey,
+        centre: Pos2,
+        logical_size: f32,
+        reference: f32,
+        tint: Color32,
+        rotation: f32,
+    ) -> bool {
+        let Some(texture) = self.textures.get(self.context, key) else {
+            return false;
+        };
+        let density = if key.is_hd() { 2.0 } else { 1.0 };
+        let logical_pixels = texture.size_vec2() / density;
+        let scale = self.length(logical_size) / reference;
+        let rect = Rect::from_center_size(centre, logical_pixels * scale);
+        paint_texture(&self.painter, &texture, rect, tint, rotation);
+        true
+    }
+
+    fn asset(&self, id: &str) -> Option<AssetKey> {
+        let source = self.project.selected_source(id)?;
+        let element = registry::element_by_id(id)?;
+        let file = registry::first_image(source, element)?;
+        Some(AssetKey::full(
+            source.id,
+            source.generation,
+            source.file_path(file),
+            file.is_hd,
+        ))
+    }
+
+    fn draw_animated(&mut self, id: &str, centre: Pos2, logical_size: f32, tint: Color32) -> bool {
+        let Some(source) = self.project.selected_source(id) else {
+            return false;
+        };
+        let Some(element) = registry::element_by_id(id) else {
+            return false;
+        };
+        let files = registry::preferred_files(source, element);
+        let Some(anchor) = files.first() else {
+            return false;
+        };
+        let frame = if self.playing && files.len() > 1 {
+            (self.time * 12.0) as usize % files.len()
+        } else {
+            0
+        };
+        let file = files[frame];
+        let key = |file| {
+            AssetKey::full(
+                source.id,
+                source.generation,
+                source.file_path(file),
+                file.is_hd,
+            )
+        };
+        let anchor_key = key(anchor);
+        let current = key(file);
+        let ready = matches!(
+            self.textures.state(self.context, &anchor_key),
+            TextureSnapshot::Ready(_)
+        );
+        let mix = self.motion.texture(
+            self.context,
+            Id::new(("gameplay_sprite", id)),
+            Some(&anchor_key),
+            ready,
+        );
+        if frame == 0 {
+            self.paint_mix(&mix, centre, logical_size, reference_canvas(id), tint, 0.0)
+        } else if let Some(previous) = &mix.previous {
+            let previous_drawn = self.paint_file(
+                previous,
+                centre,
+                logical_size,
+                reference_canvas(id),
+                with_alpha(tint, 1.0 - mix.progress),
+                0.0,
+            );
+            let current_drawn = self.paint_file(
+                &current,
+                centre,
+                logical_size,
+                reference_canvas(id),
+                with_alpha(tint, mix.progress),
+                0.0,
+            );
+            previous_drawn || current_drawn
+        } else {
+            self.paint_file(
+                &current,
+                centre,
+                logical_size,
+                reference_canvas(id),
+                tint,
+                0.0,
+            )
+        }
+    }
+
+    fn draw_image(&mut self, id: &str, rect: Rect, tint: Color32, preserve_aspect: bool) -> bool {
+        let key = self.project.selected_source(id).and_then(|source| {
+            let element = registry::element_by_id(id)?;
+            let file = registry::first_image(source, element)?;
+            Some(AssetKey::full(
+                source.id,
+                source.generation,
+                source.file_path(file),
+                file.is_hd,
+            ))
+        });
+        let Some(key) = key else {
+            return false;
+        };
+        let ready = matches!(
+            self.textures.state(self.context, &key),
+            TextureSnapshot::Ready(_)
+        );
+        let mix = self.motion.texture(
+            self.context,
+            Id::new(("preview_image", id)),
+            Some(&key),
+            ready,
+        );
+        mix.paint(
+            self.context,
+            self.textures,
+            &self.painter,
+            rect,
+            tint,
+            preserve_aspect,
+        )
+    }
+
+    fn draw_number(
+        &mut self,
+        id: &str,
+        value: &str,
+        rect: Rect,
+        tint: Color32,
+        align: NumberAlign,
+        overlap: f32,
+    ) -> bool {
+        let Some(source) = self.project.selected_source(id) else {
+            return false;
+        };
+        let characters: Vec<char> = value.chars().collect();
+        let mut glyphs = Vec::new();
+        for character in characters {
+            let digit = character.to_digit(10);
+            let path = digit
+                .and_then(|digit| registry::digit_file(source, id, digit))
+                .map(|file| {
+                    AssetKey::full(
+                        source.id,
+                        source.generation,
+                        source.file_path(file),
+                        file.is_hd,
+                    )
+                });
+            let density = if path.as_ref().is_some_and(AssetKey::is_hd) {
+                2.0
+            } else {
+                1.0
+            };
+            let dimensions = path
+                .as_ref()
+                .and_then(|key| self.textures.dimensions(self.context, key));
+            let (width, scale) = dimensions.map_or((rect.height() * 0.58, 1.0), |size| {
+                let scale = rect.height() / (size.y / density).max(1.0);
+                (size.x / density * scale, scale)
+            });
+            let advance = digit_advance(width, overlap * scale);
+            glyphs.push((path, width, advance));
+        }
+        let total_width = glyphs.iter().map(|(_, _, advance)| *advance).sum::<f32>()
+            - glyphs
+                .last()
+                .map_or(0.0, |(_, width, advance)| advance - width);
+        let mut x = match align {
+            NumberAlign::Left => rect.left(),
+            NumberAlign::Center => rect.center().x - total_width * 0.5,
+            NumberAlign::Right => rect.right() - total_width,
+        };
+        let mut any_drawn = false;
+        for (index, (path, width, advance)) in glyphs.into_iter().enumerate() {
+            if let Some(path) = path {
+                let ready = matches!(
+                    self.textures.state(self.context, &path),
+                    TextureSnapshot::Ready(_)
+                );
+                let mix = self.motion.texture(
+                    self.context,
+                    Id::new((
+                        "preview_number",
+                        id,
+                        index,
+                        rect.left().to_bits(),
+                        rect.top().to_bits(),
+                    )),
+                    Some(&path),
+                    ready,
+                );
+                any_drawn |= mix.paint(
+                    self.context,
+                    self.textures,
+                    &self.painter,
+                    Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(width, rect.height())),
+                    tint,
+                    true,
+                );
+            } else {
+                self.painter.text(
+                    Pos2::new(x + width * 0.5, rect.center().y),
+                    Align2::CENTER_CENTER,
+                    value.chars().nth(index).unwrap_or('0').to_string(),
+                    theme::mono_font(rect.height() * 0.95),
+                    tint,
+                );
+                any_drawn = true;
+            }
+            x += advance;
+        }
+        any_drawn
+    }
+}
+
+fn reference_canvas(id: &str) -> f32 {
+    match id {
+        "cursor" | "cursortrail" | "cursormiddle" => 32.0,
+        "sliderscorepoint" => 16.0,
+        "inputoverlay-key" => 48.0,
+        "score-x" => 36.0,
+        _ => 128.0,
+    }
+}
+
+fn paint_texture(
+    painter: &egui::Painter,
+    texture: &egui::TextureHandle,
+    rect: Rect,
+    tint: Color32,
+    rotation: f32,
+) {
+    if rotation.abs() < 0.001 {
+        painter.image(texture.id(), rect, uv_rect(), tint);
+        return;
+    }
+    let mut mesh = egui::Mesh::with_texture(texture.id());
+    let sin = rotation.sin();
+    let cos = rotation.cos();
+    for (position, uv) in [
+        (rect.left_top(), Pos2::new(0.0, 0.0)),
+        (rect.right_top(), Pos2::new(1.0, 0.0)),
+        (rect.right_bottom(), Pos2::new(1.0, 1.0)),
+        (rect.left_bottom(), Pos2::new(0.0, 1.0)),
+    ] {
+        let offset = position - rect.center();
+        let rotated = Vec2::new(
+            offset.x * cos - offset.y * sin,
+            offset.x * sin + offset.y * cos,
+        );
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: rect.center() + rotated,
+            uv,
+            color: tint,
+        });
+    }
+    mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+    painter.add(mesh);
+}
+
+fn with_alpha(colour: Color32, alpha: f32) -> Color32 {
+    Color32::from_rgba_unmultiplied(
+        colour.r(),
+        colour.g(),
+        colour.b(),
+        (colour.a() as f32 * alpha.clamp(0.0, 1.0)) as u8,
+    )
+}
+
+fn uv_rect() -> Rect {
+    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0))
+}
+
+fn cover_rect(bounds: Rect, image_size: Vec2) -> Rect {
+    if image_size.x <= 0.0 || image_size.y <= 0.0 {
+        return bounds;
+    }
+    let scale = (bounds.width() / image_size.x).max(bounds.height() / image_size.y);
+    Rect::from_center_size(bounds.center(), image_size * scale)
+}
+
+fn rgb(colour: [u8; 3]) -> Color32 {
+    Color32::from_rgb(colour[0], colour[1], colour[2])
+}

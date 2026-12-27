@@ -1,0 +1,9 @@
+/target
+/.cargo
+/.rustup
+/.tools
+/artifacts
+/recovery-backups
+/test-assets
+*.osk
+*.osb.json

@@ -1,10 +1,12 @@
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::{self, Read},
     path::{Component, Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use zip::ZipArchive;
 
@@ -42,20 +44,150 @@ pub struct BeatmapSetDocument {
 
 #[derive(Debug, Clone)]
 pub struct ReplayLibraryEntry {
+    /// Стабильный идентификатор записи (MD5 нормализованного пути к файлу).
+    pub id: String,
     pub path: PathBuf,
+    /// Отображаемое имя: пользовательское переименование или имя файла без расширения.
+    pub display_name: String,
     pub beatmap_md5: String,
     pub player_name: String,
     pub game_version: u32,
+    pub game_mode: u8,
     pub total_score: u32,
     pub greatest_combo: u16,
     pub mods: u32,
     pub timestamp_ticks: i64,
+    /// Файл найден на диске на момент сканирования.
+    pub available: bool,
+    pub favorite: bool,
 }
 
-#[derive(Debug, Clone, Default)]
+/// Сохраняемые пользовательские пометки библиотеки реплеев.
+/// Не содержит самих реплеев и не трогает файлы на диске.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReplayLibraryPrefs {
+    pub favorites: BTreeSet<String>,
+    pub custom_names: BTreeMap<String, String>,
+    /// Записи, скрытые из библиотеки («удалить из библиотеки» без удаления файла).
+    pub hidden: BTreeSet<String>,
+    /// Ручные привязки: id записи → сохранённый путь (если файл переехал).
+    pub relocated: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Default)]
 pub struct ReplayLibrary {
     pub entries: Vec<ReplayLibraryEntry>,
     pub errors: Vec<String>,
+    pub directory: Option<PathBuf>,
+}
+
+impl ReplayLibrary {
+    /// Поиск по имени, игроку, имени файла и MD5 карты (без учёта регистра).
+    pub fn search<'a>(&'a self, query: &str) -> Vec<&'a ReplayLibraryEntry> {
+        let query = query.trim().to_lowercase();
+        self.entries
+            .iter()
+            .filter(|entry| {
+                query.is_empty()
+                    || entry.display_name.to_lowercase().contains(&query)
+                    || entry.player_name.to_lowercase().contains(&query)
+                    || entry.beatmap_md5.to_lowercase().contains(&query)
+                    || entry
+                        .path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| name.to_lowercase().contains(&query))
+            })
+            .collect()
+    }
+
+    /// Делит записи на подходящие к текущей карте (точный MD5, osu!standard)
+    /// и все остальные.
+    pub fn groups_for_map<'a>(&'a self, map: &BeatmapDocument) -> ReplayGroups<'a> {
+        let mut groups = ReplayGroups::default();
+        for entry in &self.entries {
+            if entry.game_mode == 0 && entry.beatmap_md5.eq_ignore_ascii_case(&map.md5) {
+                groups.matching.push(entry);
+            } else {
+                groups.others.push(entry);
+            }
+        }
+        groups
+    }
+
+    pub fn entry(&self, id: &str) -> Option<&ReplayLibraryEntry> {
+        self.entries.iter().find(|entry| entry.id == id)
+    }
+
+    pub fn entry_mut(&mut self, id: &str) -> Option<&mut ReplayLibraryEntry> {
+        self.entries.iter_mut().find(|entry| entry.id == id)
+    }
+
+    pub fn apply_prefs(&mut self, prefs: &ReplayLibraryPrefs) {
+        for entry in &mut self.entries {
+            if let Some(path) = prefs.relocated.get(&entry.id) {
+                let relocated = PathBuf::from(path);
+                if relocated.is_file() {
+                    entry.path = relocated;
+                    entry.available = true;
+                }
+            }
+            entry.available = entry.path.is_file();
+            entry.favorite = prefs.favorites.contains(&entry.id);
+            if let Some(name) = prefs.custom_names.get(&entry.id) {
+                let name = name.trim();
+                if !name.is_empty() {
+                    entry.display_name = name.to_owned();
+                }
+            }
+        }
+        self.entries.retain(|entry| !prefs.hidden.contains(&entry.id));
+    }
+
+    /// Записывает текущие имена/избранное/скрытые записи обратно в prefs.
+    pub fn store_prefs(&self, prefs: &mut ReplayLibraryPrefs) {
+        for entry in &self.entries {
+            if entry.favorite {
+                prefs.favorites.insert(entry.id.clone());
+            } else {
+                prefs.favorites.remove(&entry.id);
+            }
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct ReplayGroups<'a> {
+    pub matching: Vec<&'a ReplayLibraryEntry>,
+    pub others: Vec<&'a ReplayLibraryEntry>,
+}
+
+pub fn replay_entry_id(path: &Path) -> String {
+    let normalized = path.to_string_lossy().replace('/', "\\").to_lowercase();
+    format!("{:x}", md5::compute(normalized.as_bytes()))
+}
+
+pub fn load_replay_prefs(path: &Path) -> ReplayLibraryPrefs {
+    let Ok(bytes) = fs::read(path) else {
+        return ReplayLibraryPrefs::default();
+    };
+    serde_json::from_slice(&bytes).unwrap_or_default()
+}
+
+pub fn save_replay_prefs(path: &Path, prefs: &ReplayLibraryPrefs) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let bytes = serde_json::to_vec_pretty(prefs)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
+    fs::write(&temporary, bytes)?;
+    if let Err(error) = fs::rename(&temporary, path) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
+    Ok(())
 }
 
 impl ReplayLibraryEntry {
@@ -65,21 +197,34 @@ impl ReplayLibraryEntry {
     }
 
     pub fn from_track(path: &Path, replay: &ReplayTrack) -> Self {
+        let fallback_name = path
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .unwrap_or("Реплей")
+            .to_owned();
         Self {
+            id: replay_entry_id(path),
             path: path.to_path_buf(),
+            display_name: fallback_name,
             beatmap_md5: replay.metadata.beatmap_md5.clone(),
             player_name: replay.metadata.player_name.clone(),
             game_version: replay.metadata.game_version,
+            game_mode: replay.metadata.game_mode,
             total_score: replay.metadata.total_score,
             greatest_combo: replay.metadata.greatest_combo,
             mods: replay.metadata.mods,
             timestamp_ticks: replay.metadata.timestamp_ticks,
+            available: path.is_file(),
+            favorite: false,
         }
     }
 }
 
 pub fn scan_replay_library(directory: &Path) -> ReplayLibrary {
-    let mut library = ReplayLibrary::default();
+    let mut library = ReplayLibrary {
+        directory: Some(directory.to_path_buf()),
+        ..Default::default()
+    };
     let mut paths = Vec::new();
     if let Err(error) = collect_replays(directory, &mut paths) {
         library
@@ -94,6 +239,9 @@ pub fn scan_replay_library(directory: &Path) -> ReplayLibrary {
             Err(error) => library.errors.push(format!("{}: {error}", path.display())),
         }
     }
+    // Дубликаты путей (например, после переименования) не нужны.
+    let mut seen = BTreeSet::new();
+    library.entries.retain(|entry| seen.insert(entry.id.clone()));
     library
 }
 
@@ -104,7 +252,9 @@ pub fn matching_replays<'a>(
     library
         .entries
         .iter()
-        .filter(|entry| entry.beatmap_md5.eq_ignore_ascii_case(&map.md5))
+        .filter(|entry| {
+            entry.game_mode == 0 && entry.beatmap_md5.eq_ignore_ascii_case(&map.md5)
+        })
         .collect()
 }
 
@@ -263,6 +413,25 @@ mod tests {
 
     use super::*;
 
+    fn entry(path: &str, md5: &str, player: &str, mode: u8, available: bool) -> ReplayLibraryEntry {
+        let path = PathBuf::from(path);
+        ReplayLibraryEntry {
+            id: replay_entry_id(&path),
+            path,
+            display_name: format!("{player} replay"),
+            beatmap_md5: md5.into(),
+            player_name: player.into(),
+            game_version: 20261226,
+            game_mode: mode,
+            total_score: 0,
+            greatest_combo: 0,
+            mods: 0,
+            timestamp_ticks: 0,
+            available,
+            favorite: false,
+        }
+    }
+
     #[test]
     fn replay_matching_uses_the_exact_map_md5_case_insensitively() {
         let map = BeatmapDocument::parse(
@@ -272,32 +441,98 @@ mod tests {
         .unwrap();
         let library = ReplayLibrary {
             entries: vec![
-                ReplayLibraryEntry {
-                    path: PathBuf::from("matching.osr"),
-                    beatmap_md5: map.md5.to_uppercase(),
-                    player_name: "Matching".into(),
-                    game_version: 20261226,
-                    total_score: 0,
-                    greatest_combo: 0,
-                    mods: 0,
-                    timestamp_ticks: 0,
-                },
-                ReplayLibraryEntry {
-                    path: PathBuf::from("other.osr"),
-                    beatmap_md5: "00000000000000000000000000000000".into(),
-                    player_name: "Other".into(),
-                    game_version: 20261226,
-                    total_score: 0,
-                    greatest_combo: 0,
-                    mods: 0,
-                    timestamp_ticks: 0,
-                },
+                entry("matching.osr", &map.md5.to_uppercase(), "Matching", 0, true),
+                entry(
+                    "other.osr",
+                    "00000000000000000000000000000000",
+                    "Other",
+                    0,
+                    true,
+                ),
+                entry("mania.osr", &map.md5, "Mania", 3, true),
             ],
             errors: Vec::new(),
+            directory: None,
         };
         let matches = matching_replays(&map, &library);
         assert_eq!(matches.len(), 1);
         assert_eq!(matches[0].player_name, "Matching");
+
+        let groups = library.groups_for_map(&map);
+        assert_eq!(groups.matching.len(), 1);
+        assert_eq!(groups.others.len(), 2, "другая карта и нестандартный режим");
+        assert_eq!(library.search("matching").len(), 1);
+        assert_eq!(library.search("other").len(), 1);
+        assert_eq!(library.search("000000").len(), 1);
+        assert_eq!(library.search("").len(), 3);
+    }
+
+    #[test]
+    fn prefs_persist_favorites_renames_hidden_and_relocated_entries() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("replay.osr");
+        fs::write(&file, b"placeholder").unwrap();
+        let mut library = ReplayLibrary {
+            entries: vec![entry(
+                file.to_str().unwrap(),
+                "abc",
+                "Player",
+                0,
+                true,
+            )],
+            errors: Vec::new(),
+            directory: Some(directory.path().to_path_buf()),
+        };
+        let id = library.entries[0].id.clone();
+        let mut prefs = ReplayLibraryPrefs::default();
+        prefs.favorites.insert(id.clone());
+        prefs.custom_names.insert(id.clone(), "Мой лучший ран".into());
+
+        let prefs_path = directory.path().join("cache/replay-library.json");
+        save_replay_prefs(&prefs_path, &prefs).unwrap();
+        let loaded = load_replay_prefs(&prefs_path);
+        assert_eq!(loaded, prefs);
+
+        library.apply_prefs(&loaded);
+        assert!(library.entries[0].favorite);
+        assert_eq!(library.entries[0].display_name, "Мой лучший ран");
+        assert!(library.entries[0].available);
+
+        // Перемещённый файл подхватывается по сохранённому пути.
+        let moved = directory.path().join("moved.osr");
+        fs::rename(&file, &moved).unwrap();
+        let mut relocated = ReplayLibraryPrefs::default();
+        relocated
+            .relocated
+            .insert(id.clone(), moved.to_string_lossy().into_owned());
+        library.apply_prefs(&relocated);
+        assert_eq!(library.entries[0].path, moved);
+        assert!(library.entries[0].available);
+
+        // Скрытие убирает запись из библиотеки, не удаляя файл с диска.
+        fs::remove_file(&moved).unwrap();
+        fs::write(&moved, b"still here").unwrap();
+        let mut hidden = ReplayLibraryPrefs::default();
+        hidden.hidden.insert(id);
+        library.apply_prefs(&hidden);
+        assert!(library.entries.is_empty());
+        assert!(moved.is_file());
+    }
+
+    #[test]
+    fn missing_source_is_marked_unavailable() {
+        let mut library = scan_replay_library(Path::new("Z:/definitely/not/here"));
+        assert!(library.entries.is_empty());
+        assert_eq!(library.errors.len(), 1);
+        let entry = entry("gone.osr", "abc", "Player", 0, false);
+        assert!(!entry.available);
+        library.entries.push(entry);
+        let mut prefs = ReplayLibraryPrefs::default();
+        let id = library.entries[0].id.clone();
+        prefs.custom_names.insert(id, "Переименованный".into());
+        library.apply_prefs(&prefs);
+        assert!(!library.entries[0].available, "файла нет — источник не найден");
+        assert_eq!(library.entries[0].display_name, "Переименованный");
     }
 
     #[test]

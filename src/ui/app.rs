@@ -15,6 +15,7 @@ use osu_skin_builder::core::{
     exporter::{ExportReport, export_skin, validate_export},
     importer::import_path,
     model::{AssetKind, BackgroundMode, Category, PreviewTab, Project},
+    preview_engine::{ReplayLibraryPrefs, load_replay_prefs, save_replay_prefs},
     project::{load_project, save_project},
     registry::{self, KnownElement},
 };
@@ -54,6 +55,12 @@ pub struct SkinBuilderApp {
     ui_scale: UiScale,
     playback: Playback,
     preview_session: PreviewSession,
+    replay_library_open: bool,
+    replay_library_query: String,
+    replay_library_prefs: ReplayLibraryPrefs,
+    replay_library_prefs_path: PathBuf,
+    renaming_replay: Option<(String, String)>,
+    relocating_replay: Option<(String, PathBuf)>,
     settings: UiSettings,
     settings_path: PathBuf,
     settings_open: bool,
@@ -174,6 +181,97 @@ struct SourceOption {
     frame_count: usize,
 }
 
+struct ReplayRow {
+    id: String,
+    display_name: String,
+    player_name: String,
+    path: PathBuf,
+    available: bool,
+    favorite: bool,
+    matching: bool,
+}
+
+enum ReplayLibraryAction {
+    Bind(PathBuf, bool),
+    ToggleFavorite(String),
+    StartRename(String, String),
+    CommitRename(String, String),
+    CancelRename,
+    Remove(String),
+    Relocate(String),
+}
+
+fn replay_row(
+    ui: &mut egui::Ui,
+    row: &ReplayRow,
+    renaming: &mut Option<(String, String)>,
+    action: &mut Option<ReplayLibraryAction>,
+) {
+    ui.horizontal_wrapped(|ui| {
+        if let Some((id, text)) = renaming.as_mut()
+            && *id == row.id
+        {
+            ui.add(egui::TextEdit::singleline(text).desired_width(180.0));
+            if ui.button("Сохранить").clicked() {
+                *action = Some(ReplayLibraryAction::CommitRename(id.clone(), text.clone()));
+            }
+            if ui.button("Отмена").clicked() {
+                *action = Some(ReplayLibraryAction::CancelRename);
+            }
+            return;
+        }
+        let title = if row.available {
+            format!("{} · {}", row.display_name, row.player_name)
+        } else {
+            format!("{} · Источник не найден", row.display_name)
+        };
+        ui.label(RichText::new(title).font(theme::body_font(11.5)));
+        if row.favorite {
+            if ui
+                .button("★")
+                .on_hover_text("Убрать из избранного")
+                .clicked()
+            {
+                *action = Some(ReplayLibraryAction::ToggleFavorite(row.id.clone()));
+            }
+        } else if ui
+            .button("☆")
+            .on_hover_text("Добавить в избранное")
+            .clicked()
+        {
+            *action = Some(ReplayLibraryAction::ToggleFavorite(row.id.clone()));
+        }
+        if ui
+            .button("✎")
+            .on_hover_text("Переименовать запись библиотеки")
+            .clicked()
+        {
+            *action = Some(ReplayLibraryAction::StartRename(
+                row.id.clone(),
+                row.display_name.clone(),
+            ));
+        }
+        if row.available && ui.button("Привязать").clicked() {
+            *action = Some(ReplayLibraryAction::Bind(row.path.clone(), !row.matching));
+        }
+        if !row.available
+            && ui
+                .button("Указать путь заново")
+                .on_hover_text("Файл не найден по сохранённому пути")
+                .clicked()
+        {
+            *action = Some(ReplayLibraryAction::Relocate(row.id.clone()));
+        }
+        if ui
+            .button("Убрать")
+            .on_hover_text("Убрать из библиотеки; файл .osr на диске останется")
+            .clicked()
+        {
+            *action = Some(ReplayLibraryAction::Remove(row.id.clone()));
+        }
+    });
+}
+
 struct ElementCache {
     query: String,
     filter: ElementFilter,
@@ -205,9 +303,18 @@ enum Message {
         u64,
         Result<osu_skin_builder::core::preview_engine::BeatmapSetDocument, String>,
     ),
-    ReplayLibraryLoaded(Result<osu_skin_builder::core::preview_engine::ReplayLibrary, String>),
+    ReplayLibraryLoaded(
+        Result<
+            (
+                osu_skin_builder::core::preview_engine::ReplayLibrary,
+                osu_skin_builder::core::preview_engine::ReplayLibraryPrefs,
+            ),
+            String,
+        >,
+    ),
     ReplayLoaded(
         u64,
+        bool,
         Result<osu_skin_builder::core::preview_engine::ReplayTrack, String>,
     ),
 }
@@ -235,12 +342,23 @@ impl SkinBuilderApp {
             include_credits: true,
             ui_scale: UiScale::new(1.0),
             playback: Playback::default(),
-            preview_session: PreviewSession::new(
-                UiSettings::path()
+            preview_session: PreviewSession::new({
+                let cache = UiSettings::path()
                     .parent()
                     .unwrap_or_else(|| std::path::Path::new(""))
-                    .join("cache"),
-            ),
+                    .join("cache");
+                cache
+            }),
+            replay_library_open: false,
+            replay_library_query: String::new(),
+            replay_library_prefs: ReplayLibraryPrefs::default(),
+            replay_library_prefs_path: UiSettings::path()
+                .parent()
+                .unwrap_or_else(|| std::path::Path::new(""))
+                .join("cache")
+                .join("replay-library.json"),
+            renaming_replay: None,
+            relocating_replay: None,
             settings: UiSettings::default(),
             settings_path: UiSettings::path(),
             settings_open: false,
@@ -395,30 +513,52 @@ impl SkinBuilderApp {
                     }
                 }
                 Message::ReplayLibraryLoaded(result) => match result {
-                    Ok(library) => {
+                    Ok((mut library, prefs)) => {
+                        library.apply_prefs(&prefs);
                         self.status = format!(
                             "Библиотека реплеев: {} записей, {} ошибок.",
                             library.entries.len(),
                             library.errors.len()
                         );
                         self.preview_session.replay_library = library;
+                        self.replay_library_prefs = prefs;
                     }
                     Err(error) => {
                         self.show_error("Не удалось прочитать библиотеку реплеев", error, context)
                     }
                 },
-                Message::ReplayLoaded(request, result) => {
+                Message::ReplayLoaded(request, manual, result) => {
                     if request != self.preview_session.replay_request {
                         continue;
                     }
                     match result {
                         Ok(replay) => {
                             let player = replay.metadata.player_name.clone();
-                            match self.preview_session.set_replay(replay) {
+                            let relocation = self.relocating_replay.take();
+                            match if manual {
+                                self.preview_session.set_replay_manual(replay)
+                            } else {
+                                self.preview_session.set_replay(replay)
+                            } {
                                 Ok(()) => {
-                                    self.status = format!(
-                                        "Реплей игрока {player} привязан по MD5 карты."
-                                    );
+                                    if let Some((id, path)) = relocation {
+                                        self.relocate_replay_entry(&id, &path);
+                                    }
+                                    self.status = if manual {
+                                        format!(
+                                            "Реплей игрока {player} подобран вручную — синхронизация не гарантирована."
+                                        )
+                                    } else {
+                                        format!("Реплей игрока {player} привязан по MD5 карты.")
+                                    };
+                                    if manual {
+                                        self.push_toast(
+                                            context,
+                                            Severity::Warning,
+                                            "Реплей подобран вручную",
+                                            "Синхронизация с картой не гарантирована",
+                                        );
+                                    }
                                 }
                                 Err(reason) => {
                                     // Сессия не меняется: карта остаётся доступной без реплея.
@@ -426,7 +566,10 @@ impl SkinBuilderApp {
                                 }
                             }
                         }
-                        Err(error) => self.show_error("Не удалось открыть реплей", error, context),
+                        Err(error) => {
+                            self.relocating_replay = None;
+                            self.show_error("Не удалось открыть реплей", error, context);
+                        }
                     }
                 }
             }
@@ -606,7 +749,9 @@ impl SkinBuilderApp {
         let escape =
             context.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         if escape {
-            if self.settings_open {
+            if self.replay_library_open {
+                self.replay_library_open = false;
+            } else if self.settings_open {
                 self.settings_open = false;
             } else if self.clear_confirmation.is_some() {
                 self.clear_confirmation = None;
@@ -2407,7 +2552,7 @@ impl SkinBuilderApp {
     }
 
     fn preview_source_bar(&mut self, ui: &mut egui::Ui, _context: &egui::Context) {
-        use osu_skin_builder::core::preview_engine::{PreviewMode, matching_replays};
+        use osu_skin_builder::core::preview_engine::PreviewMode;
 
         egui::Frame::new()
             .fill(theme::SURFACE_SECONDARY)
@@ -2538,30 +2683,57 @@ impl SkinBuilderApp {
                             {
                                 self.choose_replay_library();
                             }
-                            let entries: Vec<(PathBuf, String)> = self
+                            let (matching, others_count) = self
                                 .preview_session
                                 .current_map()
                                 .map(|map| {
-                                    matching_replays(map, &self.preview_session.replay_library)
+                                    let groups = self
+                                        .preview_session
+                                        .replay_library
+                                        .groups_for_map(map);
+                                    (
+                                        groups
+                                            .matching
+                                            .into_iter()
+                                            .map(|entry| {
+                                                (
+                                                    entry.path.clone(),
+                                                    entry.display_name.clone(),
+                                                    entry.player_name.clone(),
+                                                    entry.available,
+                                                )
+                                            })
+                                            .collect::<Vec<_>>(),
+                                        groups.others.len(),
+                                    )
                                 })
-                                .unwrap_or_default()
-                                .into_iter()
-                                .map(|entry| (entry.path.clone(), entry.player_name.clone()))
-                                .collect();
-                            if !entries.is_empty() {
+                                .unwrap_or_default();
+                            if !matching.is_empty() {
                                 let selected = self
                                     .preview_session
                                     .replay
                                     .as_ref()
                                     .map(|replay| replay.metadata.player_name.clone())
-                                    .unwrap_or_else(|| "Совместимые реплеи".into());
+                                    .unwrap_or_else(|| "Подходящие к карте".into());
                                 egui::ComboBox::from_id_salt("matching_replays")
                                     .selected_text(selected)
-                                    .width(170.0)
+                                    .width(190.0)
                                     .show_ui(ui, |ui| {
-                                        for (path, player_name) in entries {
-                                            if ui.selectable_label(false, player_name).clicked() {
-                                                self.spawn_replay(path);
+                                        ui.label(
+                                            RichText::new("Подходящие к текущей карте")
+                                                .font(theme::body_font(10.5))
+                                                .color(theme::TEXT_TERTIARY),
+                                        );
+                                        for (path, display_name, player_name, available) in
+                                            matching
+                                        {
+                                            let label = if available {
+                                                format!("{display_name} · {player_name}")
+                                            } else {
+                                                format!("{display_name} · источник не найден")
+                                            };
+                                            if ui.selectable_label(false, label).clicked() {
+                                                self.spawn_replay(path, false);
                                             }
                                         }
                                     });
@@ -2570,6 +2742,35 @@ impl SkinBuilderApp {
                                     RichText::new("Нет совместимых реплеев")
                                         .font(theme::body_font(10.5))
                                         .color(theme::TEXT_TERTIARY),
+                                );
+                            }
+                            if self.preview_session.replay_library.directory.is_some() {
+                                let count = self.preview_session.replay_library.entries.len();
+                                if widgets::button(
+                                    ui,
+                                    &mut self.motion,
+                                    Id::new("open_replay_library"),
+                                    Some(Icon::Folder),
+                                    &format!("Библиотека · {count}"),
+                                    ButtonStyle::Ghost,
+                                    true,
+                                    Vec2::new(132.0, 28.0),
+                                )
+                                .on_hover_text(format!(
+                                    "Всего записей: {count}, других карт: {others_count}"
+                                ))
+                                .clicked()
+                                {
+                                    self.replay_library_open = true;
+                                }
+                            }
+                            if self.preview_session.replay_manual {
+                                ui.label(
+                                    RichText::new(
+                                        "Подобрана вручную — синхронизация не гарантирована",
+                                    )
+                                    .font(theme::body_font(10.5))
+                                    .color(theme::WARNING),
                                 );
                             }
                         });
@@ -2946,20 +3147,8 @@ impl SkinBuilderApp {
             .add_filter("osu! replay", &["osr"])
             .pick_file()
         {
-            self.spawn_replay(path);
+            self.spawn_replay(path, false);
         }
-    }
-
-    fn spawn_replay(&mut self, path: PathBuf) {
-        self.preview_session.replay_request = self.preview_session.replay_request.wrapping_add(1);
-        let request = self.preview_session.replay_request;
-        let sender = self.sender.clone();
-        self.busy = Some("Чтение реплея…");
-        thread::spawn(move || {
-            let result = osu_skin_builder::core::preview_engine::ReplayTrack::load(&path)
-                .map_err(|error| error.to_string());
-            let _ = sender.send(Message::ReplayLoaded(request, result));
-        });
     }
 
     fn choose_replay_library(&mut self) {
@@ -2968,11 +3157,232 @@ impl SkinBuilderApp {
             .pick_folder()
         {
             let sender = self.sender.clone();
+            let prefs_path = self.replay_library_prefs_path.clone();
             self.busy = Some("Сканирование реплеев…");
             thread::spawn(move || {
-                let library = osu_skin_builder::core::preview_engine::scan_replay_library(&path);
-                let _ = sender.send(Message::ReplayLibraryLoaded(Ok(library)));
+                let prefs = load_replay_prefs(&prefs_path);
+                let mut library =
+                    osu_skin_builder::core::preview_engine::scan_replay_library(&path);
+                library.apply_prefs(&prefs);
+                let _ = sender.send(Message::ReplayLibraryLoaded(Ok((library, prefs))));
             });
+        }
+    }
+
+    fn spawn_replay(&mut self, path: PathBuf, manual: bool) {
+        self.preview_session.replay_request = self.preview_session.replay_request.wrapping_add(1);
+        let request = self.preview_session.replay_request;
+        let sender = self.sender.clone();
+        self.busy = Some("Чтение реплея…");
+        thread::spawn(move || {
+            let result = osu_skin_builder::core::preview_engine::ReplayTrack::load(&path)
+                .map_err(|error| error.to_string());
+            let _ = sender.send(Message::ReplayLoaded(request, manual, result));
+        });
+    }
+
+    fn relocate_replay_entry(&mut self, id: &str, path: &std::path::Path) {
+        self.replay_library_prefs
+            .relocated
+            .insert(id.to_owned(), path.to_string_lossy().into_owned());
+        self.replay_library_prefs.hidden.remove(id);
+        if let Some(entry) = self.preview_session.replay_library.entry_mut(id) {
+            entry.path = path.to_path_buf();
+            entry.available = path.is_file();
+        }
+        self.save_replay_prefs_now();
+    }
+
+    fn save_replay_prefs_now(&mut self) {
+        if let Err(error) =
+            save_replay_prefs(&self.replay_library_prefs_path, &self.replay_library_prefs)
+        {
+            self.status = format!("Не удалось сохранить пометки библиотеки: {error}");
+        }
+    }
+
+    /// Убирает запись из библиотеки и скрывает её в сохранённых пометках.
+    /// Файл .osr на диске не трогается.
+    fn remove_replay_from_library(&mut self, id: &str) {
+        self.preview_session.replay_library.entries.retain(|entry| entry.id != id);
+        self.replay_library_prefs.hidden.insert(id.to_owned());
+        self.replay_library_prefs.favorites.remove(id);
+        self.replay_library_prefs.custom_names.remove(id);
+        if self.renaming_replay.as_ref().is_some_and(|(renaming, _)| renaming == id) {
+            self.renaming_replay = None;
+        }
+        self.save_replay_prefs_now();
+    }
+
+    fn replay_library_dialog(&mut self, context: &egui::Context) {
+        if !self.replay_library_open {
+            return;
+        }
+        let map_md5 = self
+            .preview_session
+            .current_map()
+            .map(|map| map.md5.to_lowercase());
+        let rows: Vec<ReplayRow> = self
+            .preview_session
+            .replay_library
+            .search(&self.replay_library_query)
+            .into_iter()
+            .map(|entry| ReplayRow {
+                id: entry.id.clone(),
+                display_name: entry.display_name.clone(),
+                player_name: entry.player_name.clone(),
+                path: entry.path.clone(),
+                available: entry.available,
+                favorite: entry.favorite,
+                matching: entry.game_mode == 0
+                    && map_md5
+                        .as_ref()
+                        .is_some_and(|md5| entry.beatmap_md5.eq_ignore_ascii_case(md5)),
+            })
+            .collect();
+        let total = self.preview_session.replay_library.entries.len();
+        let dir = self
+            .preview_session
+            .replay_library
+            .directory
+            .as_ref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_default();
+        let mut open = self.replay_library_open;
+        let mut action: Option<ReplayLibraryAction> = None;
+        egui::Window::new("Библиотека реплеев")
+            .open(&mut open)
+            .default_size([560.0, 440.0])
+            .show(context, |ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "Папка: {dir} · записей: {total} · показано: {}",
+                        rows.len()
+                    ))
+                    .font(theme::body_font(10.5))
+                    .color(theme::TEXT_TERTIARY),
+                );
+                ui.horizontal(|ui| {
+                    ui.label("Поиск");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.replay_library_query)
+                            .desired_width(260.0)
+                            .hint_text("имя, игрок, файл или MD5"),
+                    );
+                    if !self.replay_library_query.is_empty() && ui.button("Очистить").clicked() {
+                        self.replay_library_query.clear();
+                    }
+                });
+                ui.separator();
+                egui::ScrollArea::vertical()
+                    .id_salt("replay_library_list")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let matching: Vec<_> = rows.iter().filter(|row| row.matching).collect();
+                        let others: Vec<_> = rows.iter().filter(|row| !row.matching).collect();
+                        ui.label(
+                            RichText::new("Подходящие к текущей карте (точный MD5)")
+                                .font(theme::display_font(12.0))
+                                .color(theme::ACCENT),
+                        );
+                        if matching.is_empty() {
+                            ui.label(
+                                RichText::new("Нет записей, подходящих к выбранной карте")
+                                    .font(theme::body_font(11.0))
+                                    .color(theme::TEXT_TERTIARY),
+                            );
+                        }
+                        for row in matching {
+                            replay_row(ui, row, &mut self.renaming_replay, &mut action);
+                        }
+                        ui.add_space(8.0);
+                        ui.label(
+                            RichText::new("Другие карты")
+                                .font(theme::display_font(12.0))
+                                .color(theme::TEXT_SECONDARY),
+                        );
+                        if others.is_empty() {
+                            ui.label(
+                                RichText::new("Других записей нет")
+                                    .font(theme::body_font(11.0))
+                                    .color(theme::TEXT_TERTIARY),
+                            );
+                        }
+                        for row in others {
+                            replay_row(ui, row, &mut self.renaming_replay, &mut action);
+                        }
+                        if !self.preview_session.replay_library.errors.is_empty() {
+                            ui.add_space(8.0);
+                            ui.label(
+                                RichText::new(format!(
+                                    "Ошибок чтения: {}",
+                                    self.preview_session.replay_library.errors.len()
+                                ))
+                                .font(theme::body_font(10.5))
+                                .color(theme::WARNING),
+                            );
+                            for error in self
+                                .preview_session
+                                .replay_library
+                                .errors
+                                .iter()
+                                .take(5)
+                            {
+                                ui.label(
+                                    RichText::new(error)
+                                        .font(theme::body_font(10.0))
+                                        .color(theme::TEXT_TERTIARY),
+                                );
+                            }
+                        }
+                    });
+            });
+        self.replay_library_open = open;
+        match action {
+            Some(ReplayLibraryAction::Bind(path, manual)) => self.spawn_replay(path, manual),
+            Some(ReplayLibraryAction::ToggleFavorite(id)) => {
+                let favorite = !self.replay_library_prefs.favorites.contains(&id);
+                if favorite {
+                    self.replay_library_prefs.favorites.insert(id.clone());
+                } else {
+                    self.replay_library_prefs.favorites.remove(&id);
+                }
+                if let Some(entry) = self.preview_session.replay_library.entry_mut(&id) {
+                    entry.favorite = favorite;
+                }
+                self.save_replay_prefs_now();
+            }
+            Some(ReplayLibraryAction::StartRename(id, name)) => {
+                self.renaming_replay = Some((id, name));
+            }
+            Some(ReplayLibraryAction::CommitRename(id, name)) => {
+                let name = name.trim().to_owned();
+                if name.is_empty() {
+                    self.replay_library_prefs.custom_names.remove(&id);
+                } else {
+                    self.replay_library_prefs.custom_names.insert(id.clone(), name.clone());
+                }
+                if let Some(entry) = self.preview_session.replay_library.entry_mut(&id) {
+                    if !name.is_empty() {
+                        entry.display_name = name;
+                    }
+                }
+                self.renaming_replay = None;
+                self.save_replay_prefs_now();
+            }
+            Some(ReplayLibraryAction::CancelRename) => self.renaming_replay = None,
+            Some(ReplayLibraryAction::Remove(id)) => self.remove_replay_from_library(&id),
+            Some(ReplayLibraryAction::Relocate(id)) => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title("Указать путь к реплею заново")
+                    .add_filter("osu! replay", &["osr"])
+                    .pick_file()
+                {
+                    self.relocating_replay = Some((id, path.clone()));
+                    self.spawn_replay(path, true);
+                }
+            }
+            None => {}
         }
     }
 
@@ -3731,6 +4141,7 @@ impl eframe::App for SkinBuilderApp {
         self.central_panel(context);
         self.right_panel(context);
         self.settings_drawer(context);
+        self.replay_library_dialog(context);
         self.show_dialogs(context);
         self.show_toasts(context);
         let intro = self

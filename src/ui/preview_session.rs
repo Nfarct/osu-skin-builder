@@ -3,7 +3,6 @@ use std::path::{Path, PathBuf};
 use eframe::egui;
 use osu_skin_builder::core::preview_engine::{
     BeatmapDocument, BeatmapSetDocument, PlaybackState, PreviewMode, ReplayLibrary, ReplayTrack,
-    evaluate_scene,
 };
 
 pub struct PreviewSession {
@@ -11,6 +10,9 @@ pub struct PreviewSession {
     pub map_set: Option<BeatmapSetDocument>,
     pub map_index: usize,
     pub replay: Option<ReplayTrack>,
+    /// Реплей выбран вручную из библиотеки: MD5 мог не совпасть,
+    /// поэтому в интерфейсе показывается предупреждение.
+    pub replay_manual: bool,
     pub replay_library: ReplayLibrary,
     pub cache_root: PathBuf,
     pub map_generation: u64,
@@ -27,6 +29,7 @@ impl PreviewSession {
             map_set: None,
             map_index: 0,
             replay: None,
+            replay_manual: false,
             replay_library: ReplayLibrary::default(),
             cache_root,
             map_generation: 0,
@@ -46,6 +49,7 @@ impl PreviewSession {
         self.map_set = Some(set);
         self.map_index = 0;
         self.replay = None;
+        self.replay_manual = false;
         self.replay_generation = self.replay_generation.wrapping_add(1);
         self.state.mode = PreviewMode::Map;
         self.state.time = 0.0;
@@ -65,6 +69,7 @@ impl PreviewSession {
         self.map_generation = self.map_generation.wrapping_add(1);
         self.map_index = index;
         self.replay = None;
+        self.replay_manual = false;
         self.replay_generation = self.replay_generation.wrapping_add(1);
         self.state.time = 0.0;
         self.state.playing = false;
@@ -72,26 +77,42 @@ impl PreviewSession {
     }
 
     pub fn set_replay(&mut self, replay: ReplayTrack) -> Result<(), String> {
+        self.bind_replay(replay, false)
+    }
+
+    /// Ручная привязка из библиотеки: MD5 не проверяется, но режим реплея
+    /// по-прежнему должен быть osu!standard. Время и воспроизведение сохраняются.
+    pub fn set_replay_manual(&mut self, replay: ReplayTrack) -> Result<(), String> {
+        self.bind_replay(replay, true)
+    }
+
+    fn bind_replay(&mut self, replay: ReplayTrack, manual: bool) -> Result<(), String> {
         let Some(map) = self.current_map() else {
             return Err(
                 "Карта не выбрана: сначала откройте .osu или .osz, затем реплей.".into(),
             );
         };
         use osu_skin_builder::core::preview_engine::{ReplayCompatibility, replay_compatibility};
-        match replay_compatibility(map, &replay) {
-            ReplayCompatibility::Compatible => {}
-            mismatch => {
-                let reason = mismatch.reason().unwrap_or_default();
-                return Err(format!(
-                    "Реплей не подходит к карте: {reason}\n\nРеплей не привязан. \
-                     Можно продолжить просмотр карты без реплея — выберите режим «Карта»."
-                ));
-            }
+        let compatibility = replay_compatibility(map, &replay);
+        if let ReplayCompatibility::UnsupportedMode(_) = compatibility {
+            let reason = compatibility.reason().unwrap_or_default();
+            return Err(format!(
+                "{reason}\n\nРеплей не привязан. Можно продолжить просмотр карты без реплея — \
+                 выберите режим «Карта»."
+            ));
+        }
+        if !manual && !compatibility.is_compatible() {
+            let reason = compatibility.reason().unwrap_or_default();
+            return Err(format!(
+                "Реплей не подходит к карте: {reason}\n\nРеплей не привязан. \
+                 Можно продолжить просмотр карты без реплея — выберите режим «Карта»."
+            ));
         }
         // Смена реплея не перезапускает карту: время сохраняется и только
         // ограничивается длительностью выбранного реплея. Воспроизведение не сбрасывается.
         self.replay_generation = self.replay_generation.wrapping_add(1);
         self.replay = Some(replay);
+        self.replay_manual = manual;
         self.state.mode = PreviewMode::Replay;
         let duration = self.duration();
         self.state.seek(self.state.time, duration);
@@ -187,8 +208,14 @@ impl PreviewSession {
         &self,
     ) -> Option<osu_skin_builder::core::preview_engine::EvaluatedScene<'_>> {
         let map = self.current_map()?;
-        (self.state.mode != PreviewMode::Layout)
-            .then(|| evaluate_scene(map, self.replay.as_ref(), &self.state))
+        (self.state.mode != PreviewMode::Layout).then(|| {
+            osu_skin_builder::core::preview_engine::evaluate_scene_with_manual(
+                map,
+                self.replay.as_ref(),
+                &self.state,
+                self.replay_manual,
+            )
+        })
     }
 
     pub fn background_path(&self) -> Option<PathBuf> {
@@ -307,6 +334,37 @@ mod tests {
         assert!(error.contains("osu!catch"), "{error}");
         assert!(error.contains("без реплея"), "{error}");
         assert!(session.replay.is_none());
+        assert_eq!(session.replay_manual, false);
+        assert_eq!(session.state.mode, PreviewMode::Map);
         assert_eq!(session.state.time, 700.0);
+    }
+
+    #[test]
+    fn manual_binding_accepts_other_md5_with_warning_flag_and_keeps_time() {
+        let mut session = session();
+        session.set_mode(PreviewMode::Map);
+        session.seek(600.0);
+        let md5 = session.current_map().unwrap().md5.clone();
+        assert!(session.replay_manual == false);
+        session
+            .set_replay_manual(replay("ffffffffffffffffffffffffffffffff", 0, 64, 5000.0))
+            .unwrap();
+        assert!(session.replay_manual);
+        assert_eq!(session.state.mode, PreviewMode::Replay);
+        assert_eq!(session.state.time, 600.0);
+        let scene = session.evaluated_scene().unwrap();
+        assert_eq!(scene.map_time, 900.0);
+        assert!(scene.cursor.is_some(), "ручная привязка всё равно даёт курсор");
+
+        // Автоматическая привязка снова снимает пометку «вручную».
+        session.set_replay(replay(&md5, 0, 0, 5000.0)).unwrap();
+        assert!(!session.replay_manual);
+
+        // Неподдерживаемый режим нельзя привязать даже вручную.
+        let error = session
+            .set_replay_manual(replay(&md5, 3, 0, 5000.0))
+            .unwrap_err();
+        assert!(error.contains("osu!mania"), "{error}");
+        assert!(!session.replay_manual);
     }
 }

@@ -9,8 +9,9 @@ pub use beatmap::{
 };
 pub use curve::{CurveKind, SliderPath};
 pub use library::{
-    BeatmapSetDocument, LibraryError, ReplayLibrary, ReplayLibraryEntry, import_beatmap_source,
-    matching_replays, scan_replay_library,
+    BeatmapSetDocument, LibraryError, ReplayGroups, ReplayLibrary, ReplayLibraryEntry,
+    ReplayLibraryPrefs, import_beatmap_source, load_replay_prefs, matching_replays, replay_entry_id,
+    save_replay_prefs, scan_replay_library,
 };
 pub use replay::{CursorSample, ReplayError, ReplayFrame, ReplayMetadata, ReplayTrack};
 
@@ -157,6 +158,18 @@ pub fn evaluate_scene<'a>(
     replay: Option<&ReplayTrack>,
     state: &PlaybackState,
 ) -> EvaluatedScene<'a> {
+    evaluate_scene_with_manual(map, replay, state, false)
+}
+
+/// Как [`evaluate_scene`], но при `manual = true` реплей принимается без проверки MD5:
+/// так работает ручная привязка из библиотеки (с предупреждением в интерфейсе).
+/// Неподдерживаемый режим (не osu!standard) отклоняется всегда.
+pub fn evaluate_scene_with_manual<'a>(
+    map: &'a BeatmapDocument,
+    replay: Option<&ReplayTrack>,
+    state: &PlaybackState,
+    manual: bool,
+) -> EvaluatedScene<'a> {
     if state.mode == PreviewMode::Layout {
         return EvaluatedScene {
             time: state.time,
@@ -167,7 +180,12 @@ pub fn evaluate_scene<'a>(
         };
     }
     let compatible_replay = (state.mode == PreviewMode::Replay)
-        .then(|| replay.filter(|track| replay_compatibility(map, track).is_compatible()))
+        .then(|| {
+            replay.filter(|track| {
+                track.metadata.game_mode == 0
+                    && (manual || map.md5.eq_ignore_ascii_case(&track.metadata.beatmap_md5))
+            })
+        })
         .flatten();
     let rate = compatible_replay.map_or(1.0, |track| replay_rate(track.metadata.mods));
     let map_time = state.time * rate;

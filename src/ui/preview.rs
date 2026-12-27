@@ -1,6 +1,7 @@
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
 
 use eframe::egui::{self, Align2, Color32, Id, Pos2, Rect, Sense, Shape, Stroke, Vec2};
+use serde::Deserialize;
 use osu_skin_builder::core::{
     model::{BackgroundMode, Category, PreviewTab, Project},
     preview::{
@@ -63,6 +64,54 @@ impl Playback {
     }
 }
 
+#[allow(dead_code)]
+#[derive(Debug, Clone, Deserialize)]
+pub struct ReferenceCase {
+    pub map_hash: String,
+    pub difficulty_path: PathBuf,
+    pub time_ms: f64,
+    pub screenshot_path: PathBuf,
+    pub playfield_rect: [f32; 4],
+    pub notes: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ReferenceOverlay {
+    pub open: bool,
+    pub enabled: bool,
+    pub screenshot_path: Option<PathBuf>,
+    pub timestamp_ms: f64,
+    pub opacity: f32,
+    pub show_playfield_bounds: bool,
+    pub show_object_centers: bool,
+    pub difference_mode: bool,
+    pub cases: Vec<ReferenceCase>,
+}
+
+impl Default for ReferenceOverlay {
+    fn default() -> Self {
+        Self {
+            open: false,
+            enabled: false,
+            screenshot_path: None,
+            timestamp_ms: 0.0,
+            opacity: 0.45,
+            show_playfield_bounds: true,
+            show_object_centers: true,
+            difference_mode: false,
+            cases: load_reference_cases(),
+        }
+    }
+}
+
+fn load_reference_cases() -> Vec<ReferenceCase> {
+    let path = std::path::Path::new("test-assets/reference_cases.json");
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn show(
     ui: &mut egui::Ui,
@@ -75,11 +124,48 @@ pub fn show(
     playback: &mut Playback,
     decorative_effects: bool,
 ) {
+    show_with_reference(
+        ui,
+        context,
+        project,
+        tab,
+        session,
+        textures,
+        motion,
+        playback,
+        decorative_effects,
+        None,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn show_with_reference(
+    ui: &mut egui::Ui,
+    context: &egui::Context,
+    project: &Project,
+    tab: PreviewTab,
+    session: Option<&PreviewSession>,
+    textures: &mut TextureCache,
+    motion: &mut Motion,
+    playback: &mut Playback,
+    decorative_effects: bool,
+    reference: Option<&ReferenceOverlay>,
+) {
     let size = ui.available_size().max(Vec2::splat(1.0));
     let (allocated, _) = ui.allocate_exact_size(size, Sense::hover());
     let rect = allocated.intersect(context.screen_rect());
     let transform = SceneTransform::fit([rect.width(), rect.height()], playback.zoom);
     let evaluated = session.and_then(PreviewSession::evaluated_scene);
+    let centers: Vec<[f32; 2]> = evaluated
+        .as_ref()
+        .map(|scene| {
+            scene
+                .objects
+                .iter()
+                .map(|obj| [obj.object.position[0] + obj.stack_offset[0], obj.object.position[1] + obj.stack_offset[1]])
+                .collect()
+        })
+        .unwrap_or_default();
     let real_time = session
         .filter(|session| session.state.mode != PreviewMode::Layout)
         .map(|session| session.state.time as f32 / 1000.0);
@@ -109,6 +195,9 @@ pub fn show(
         PreviewTab::Results => renderer.results(),
         PreviewTab::PauseFail => renderer.pause_fail(),
         PreviewTab::Mods => renderer.mods(),
+    }
+    if let Some(reference) = reference.filter(|r| r.enabled) {
+        renderer.reference_overlay(reference, &centers);
     }
 }
 
@@ -328,15 +417,16 @@ impl Renderer<'_> {
                 .unwrap_or([255, 102, 171]))
         };
 
-        for evaluated in &scene.objects {
+        for evaluated in scene.objects.iter().rev() {
             let HitObjectKind::Slider(slider) = &evaluated.object.kind else {
                 continue;
             };
+            let offset = evaluated.stack_offset;
             let points: Vec<Pos2> = slider
                 .path
                 .samples()
                 .iter()
-                .map(|point| self.playfield(*point))
+                .map(|point| self.playfield([point[0] + offset[0], point[1] + offset[1]]))
                 .collect();
             if points.len() < 2 {
                 continue;
@@ -356,10 +446,43 @@ impl Renderer<'_> {
                     Color32::from_rgba_unmultiplied(30, 30, 36, (evaluated.alpha * 240.0) as u8),
                 ),
             ));
+            if slider.slides > 1 {
+                let samples = slider.path.samples();
+                if samples.len() >= 2 {
+                    let end = samples[samples.len() - 1];
+                    let prev = samples[samples.len() - 2];
+                    let angle = (end[1] - prev[1]).atan2(end[0] - prev[0]);
+                    let centre = self.playfield([end[0] + offset[0], end[1] + offset[1]]);
+                    if !self.draw_asset(
+                        "reversearrow",
+                        centre,
+                        radius * 1.8,
+                        Color32::from_white_alpha((evaluated.alpha * 255.0) as u8),
+                        angle,
+                    ) {
+                        let direction = Vec2::angled(angle);
+                        let side = Vec2::angled(angle + std::f32::consts::FRAC_PI_2);
+                        let tip = centre + direction * self.length(radius * 0.65);
+                        let base = centre - direction * self.length(radius * 0.35);
+                        self.painter.add(Shape::convex_polygon(
+                            vec![
+                                tip,
+                                base + side * self.length(radius * 0.48),
+                                base - side * self.length(radius * 0.48),
+                            ],
+                            Color32::from_white_alpha((evaluated.alpha * 230.0) as u8),
+                            Stroke::NONE,
+                        ));
+                    }
+                }
+            }
             if self.project.preview.show_approach {
                 if let Some(scale) = evaluated.approach_scale {
                     self.map_approach(
-                        self.playfield(evaluated.object.position),
+                        self.playfield([
+                            evaluated.object.position[0] + offset[0],
+                            evaluated.object.position[1] + offset[1],
+                        ]),
                         radius * 2.0 * scale,
                         tint,
                     );
@@ -367,9 +490,13 @@ impl Renderer<'_> {
             }
         }
 
-        for evaluated in &scene.objects {
+        for evaluated in scene.objects.iter().rev() {
             let tint = with_alpha(colour(evaluated.object.combo_colour), evaluated.alpha);
-            let centre = self.playfield(evaluated.object.position);
+            let offset = evaluated.stack_offset;
+            let centre = self.playfield([
+                evaluated.object.position[0] + offset[0],
+                evaluated.object.position[1] + offset[1],
+            ]);
             match &evaluated.object.kind {
                 HitObjectKind::Circle | HitObjectKind::Slider(_) => {
                     let diameter = radius * 2.0;
@@ -394,6 +521,7 @@ impl Renderer<'_> {
                         Rect::from_center_size(centre, Vec2::splat(self.length(diameter * 0.49)));
                     if !self.draw_number(
                         hit_digit_element(self.project),
+                        evaluated.object.id,
                         &evaluated.object.combo_number.to_string(),
                         number_rect,
                         Color32::from_white_alpha((evaluated.alpha * 255.0) as u8),
@@ -427,6 +555,20 @@ impl Renderer<'_> {
                             Stroke::new(self.length(12.0).max(1.0), tint),
                         );
                     }
+                    let total = (evaluated.object.end_time - evaluated.object.start_time).max(1.0);
+                    let remaining = ((evaluated.object.end_time - scene.map_time) / total)
+                        .clamp(0.0, 1.0) as f32;
+                    if remaining > 0.0 {
+                        let approach = Vec2::splat(self.length(360.0 * remaining));
+                        if !self.draw_image_centred("spinner-approachcircle", centre, approach, tint)
+                        {
+                            self.painter.circle_stroke(
+                                centre,
+                                self.length(160.0 * remaining),
+                                Stroke::new(self.length(3.0).max(1.0), tint),
+                            );
+                        }
+                    }
                 }
             }
             if let HitObjectKind::Slider(_) = &evaluated.object.kind {
@@ -457,6 +599,67 @@ impl Renderer<'_> {
         }
         if let Some(cursor) = scene.cursor {
             self.replay_cursor(cursor.position, cursor.keys != 0);
+        }
+    }
+
+    fn reference_overlay(&mut self, reference: &ReferenceOverlay, centers: &[[f32; 2]]) {
+        if let Some(path) = &reference.screenshot_path {
+            let key = AssetKey::standalone(path.clone());
+            if let Some(texture) = self.textures.get(self.context, &key) {
+                let target = fit_rect(self.rect, texture.size_vec2());
+                let alpha = (reference.opacity.clamp(0.0, 1.0) * 255.0) as u8;
+                let tint = if reference.difference_mode {
+                    Color32::from_rgba_unmultiplied(120, 255, 220, alpha)
+                } else {
+                    Color32::from_white_alpha(alpha)
+                };
+                self.painter.image(texture.id(), target, uv_rect(), tint);
+            }
+        }
+        if reference.show_playfield_bounds {
+            let screen_bounds = Rect::from_min_max(
+                self.screen([0.0, 0.0]),
+                self.screen([LOGICAL_WIDTH, LOGICAL_HEIGHT]),
+            );
+            self.painter.rect_stroke(
+                screen_bounds,
+                0.0,
+                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 90)),
+                egui::StrokeKind::Middle,
+            );
+            let playfield_bounds = Rect::from_min_max(
+                self.playfield([0.0, 0.0]),
+                self.playfield([512.0, 384.0]),
+            );
+            let colour = if reference.difference_mode {
+                Color32::from_rgb(0, 240, 255)
+            } else {
+                theme::ACCENT
+            };
+            self.painter.rect_stroke(
+                playfield_bounds,
+                0.0,
+                Stroke::new(1.5_f32, colour),
+                egui::StrokeKind::Middle,
+            );
+        }
+        if reference.show_object_centers {
+            let colour = if reference.difference_mode {
+                Color32::from_rgb(255, 230, 80)
+            } else {
+                Color32::from_rgb(100, 255, 140)
+            };
+            for point in centers {
+                let pos = self.playfield(*point);
+                self.painter.line_segment(
+                    [pos - Vec2::new(6.0, 0.0), pos + Vec2::new(6.0, 0.0)],
+                    Stroke::new(1.5_f32, colour),
+                );
+                self.painter.line_segment(
+                    [pos - Vec2::new(0.0, 6.0), pos + Vec2::new(0.0, 6.0)],
+                    Stroke::new(1.5_f32, colour),
+                );
+            }
         }
     }
 
@@ -547,6 +750,7 @@ impl Renderer<'_> {
         let rect = Rect::from_center_size(centre, Vec2::splat(self.length(number_height)));
         if !self.draw_number(
             hit_digit_element(self.project),
+            u64::from(number),
             &number.to_string(),
             rect,
             Color32::from_white_alpha((alpha * 255.0) as u8),
@@ -701,6 +905,7 @@ impl Renderer<'_> {
         );
         if !self.draw_number(
             "score",
+            1,
             &format!("{score:08}"),
             score_rect,
             Color32::from_white_alpha((scene * 245.0) as u8),
@@ -722,6 +927,7 @@ impl Renderer<'_> {
         let combo = if self.time > 5.65 { 0 } else { hits };
         if !self.draw_number(
             "combo",
+            2,
             &combo.to_string(),
             combo_rect,
             Color32::from_white_alpha((scene * 245.0) as u8),
@@ -750,6 +956,7 @@ impl Renderer<'_> {
         );
         if !self.draw_number(
             "score",
+            3,
             "100",
             accuracy_rect,
             Color32::from_white_alpha((scene * 200.0) as u8),
@@ -1226,9 +1433,11 @@ impl Renderer<'_> {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_number(
         &mut self,
         id: &str,
+        slot: u64,
         value: &str,
         rect: Rect,
         tint: Color32,
@@ -1285,13 +1494,7 @@ impl Renderer<'_> {
                 );
                 let mix = self.motion.texture(
                     self.context,
-                    Id::new((
-                        "preview_number",
-                        id,
-                        index,
-                        rect.left().to_bits(),
-                        rect.top().to_bits(),
-                    )),
+                    Id::new(("preview_number", id, slot, index)),
                     Some(&path),
                     ready,
                 );
@@ -1382,6 +1585,14 @@ fn cover_rect(bounds: Rect, image_size: Vec2) -> Rect {
         return bounds;
     }
     let scale = (bounds.width() / image_size.x).max(bounds.height() / image_size.y);
+    Rect::from_center_size(bounds.center(), image_size * scale)
+}
+
+fn fit_rect(bounds: Rect, image_size: Vec2) -> Rect {
+    if image_size.x <= 0.0 || image_size.y <= 0.0 {
+        return bounds;
+    }
+    let scale = (bounds.width() / image_size.x).min(bounds.height() / image_size.y);
     Rect::from_center_size(bounds.center(), image_size * scale)
 }
 

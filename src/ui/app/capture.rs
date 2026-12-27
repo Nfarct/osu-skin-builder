@@ -16,7 +16,11 @@ use osu_skin_builder::core::{
 
 use super::{BulkAction, SkinBuilderApp};
 use crate::ui::{
-    font_install_count, motion::timing, settings::UiSettings, texture::TextureMetrics,
+    font_install_count,
+    intro::Intro,
+    motion::timing,
+    settings::UiSettings,
+    texture::TextureMetrics,
 };
 use osu_skin_builder::core::preview_engine::{
     BeatmapDocument, BeatmapSetDocument, PreviewMode, ReplayFrame, ReplayMetadata, ReplayTrack,
@@ -30,6 +34,10 @@ type PreservedPreview = (PreviewMode, f64, bool, String, String, f32, f32, bool)
 enum Scenario {
     Intro,
     IntroSkip,
+    IntroSlow,
+    IntroError,
+    IntroReduced,
+    IntroRepeat,
     Workspace,
     Play,
     Pause,
@@ -51,6 +59,10 @@ impl Scenario {
         match value {
             "intro" => Self::Intro,
             "intro_skip" => Self::IntroSkip,
+            "intro_slow" => Self::IntroSlow,
+            "intro_error" => Self::IntroError,
+            "intro_reduced" => Self::IntroReduced,
+            "intro_repeat" => Self::IntroRepeat,
             "workspace" => Self::Workspace,
             "play" => Self::Play,
             "pause" => Self::Pause,
@@ -73,6 +85,10 @@ impl Scenario {
         match self {
             Self::Intro => "intro",
             Self::IntroSkip => "intro-skip",
+            Self::IntroSlow => "intro-slow",
+            Self::IntroError => "intro-error",
+            Self::IntroReduced => "intro-reduced",
+            Self::IntroRepeat => "intro-repeat",
             Self::Workspace => "workspace",
             Self::Play => "play",
             Self::Pause => "pause",
@@ -195,7 +211,12 @@ impl Capture {
             return;
         }
         match self.scenario {
-            Scenario::Intro | Scenario::IntroSkip => self.update_intro(app, context),
+            Scenario::Intro
+            | Scenario::IntroSkip
+            | Scenario::IntroSlow
+            | Scenario::IntroError
+            | Scenario::IntroReduced
+            | Scenario::IntroRepeat => self.update_intro(app, context),
             Scenario::History => self.update_history(app, context),
             Scenario::RealMap => self.update_real_map(app, context),
             _ => self.update_workspace(app, context),
@@ -204,45 +225,257 @@ impl Capture {
     }
 
     fn update_intro(&mut self, app: &mut SkinBuilderApp, context: &egui::Context) {
-        if self.scenario == Scenario::IntroSkip && !self.skipped && self.elapsed() >= 0.25 {
-            context.input_mut(|input| {
-                input.events.push(egui::Event::PointerButton {
-                    pos: context.screen_rect().center(),
-                    button: egui::PointerButton::Primary,
-                    pressed: true,
-                    modifiers: egui::Modifiers::NONE,
-                });
-            });
-            self.skipped = true;
-            self.notes
-                .push("Пропуск заставки отправлен настоящим pointer event.".into());
+        if self.stage == 0 {
+            self.stage = 1;
+            self.deadline = Instant::now();
+            app.settings_open = false;
+            app.dialog = None;
+            match self.scenario {
+                Scenario::IntroSlow => {
+                    app.init_ready = false;
+                    app.init_error = None;
+                    app.intro = Some(Intro::new(false));
+                    self.notes.push(
+                        "Медленная инициализация: ready=false до 2.05 с; заставка не должна ждать пустоту.".into(),
+                    );
+                }
+                Scenario::IntroError => {
+                    app.init_ready = false;
+                    app.init_error =
+                        Some("Не удалось прочитать настройки: тестовый сбой".into());
+                    app.intro = Some(Intro::new(false));
+                    self.notes.push(
+                        "Ошибка инициализации: после заставки должен остаться экран ошибки с «Повторить».".into(),
+                    );
+                }
+                Scenario::IntroReduced => {
+                    app.init_ready = true;
+                    app.init_error = None;
+                    app.intro = Some(Intro::new(true));
+                    self.notes
+                        .push("Reduced motion: статичный знак + crossfade 220 мс.".into());
+                }
+                _ => {
+                    app.init_ready = true;
+                    app.init_error = None;
+                    app.intro = Some(Intro::new(false));
+                }
+            }
+            return;
         }
-        let schedule: &[(f32, &str)] = if self.scenario == Scenario::Intro {
-            &[
-                (0.10, "01-start"),
-                (0.55, "02-assembly"),
-                (1.05, "03-mark"),
-                (1.40, "04-workspace"),
-            ]
-        } else {
-            &[
-                (0.18, "01-before-skip"),
-                (0.33, "02-skip"),
-                (0.65, "03-workspace"),
-            ]
-        };
-        if self.stage < schedule.len() {
-            let (time, label) = schedule[self.stage];
-            if self.elapsed() >= time {
-                self.request(context, label);
+        let intro = app.intro.as_ref().map(Intro::elapsed_secs);
+        match self.scenario {
+            Scenario::Intro => {
+                const SCHEDULE: [(f32, &str); 7] = [
+                    (0.10, "01-0.10-figures-dot"),
+                    (0.30, "02-0.30-arc-brush"),
+                    (0.50, "03-0.50-arc-brush"),
+                    (0.75, "04-0.75-sign"),
+                    (1.10, "05-1.10-hold"),
+                    (1.40, "06-1.40-zoom"),
+                    (1.58, "07-1.58-exit"),
+                ];
+                let steps = SCHEDULE.len() + 2;
+                if self.stage <= SCHEDULE.len() {
+                    let (time, label) = SCHEDULE[self.stage - 1];
+                    if intro.unwrap_or(0.0) >= time {
+                        self.request(context, label);
+                    }
+                } else if self.stage == steps - 1 {
+                    if intro.is_none() {
+                        self.notes.push(
+                            "Заставка завершилась: состояние Intro удалено (intro = None).".into(),
+                        );
+                        self.request(context, "08-workspace");
+                    }
+                } else if self.stage >= steps {
+                    assert!(app.intro.is_none(), "состояние заставки не удалено");
+                    assert!(
+                        !app.intro_transform_active,
+                        "transform workspace не сброшен после заставки"
+                    );
+                    self.finish(context);
+                }
             }
-        } else {
-            if self.scenario == Scenario::IntroSkip {
-                assert!(!app.intro.blocks_input(), "заставка не завершила пропуск");
-                self.notes
-                    .push("Workspace доступен после плавного пропуска.".into());
+            Scenario::IntroReduced => {
+                const SCHEDULE: [(f32, &str); 3] = [
+                    (0.06, "01-0.06-reduced-mark"),
+                    (0.26, "02-0.26-reduced-hold"),
+                    (0.41, "03-0.41-reduced-crossfade"),
+                ];
+                let steps = SCHEDULE.len() + 2;
+                if self.stage <= SCHEDULE.len() {
+                    let (time, label) = SCHEDULE[self.stage - 1];
+                    if intro.unwrap_or(0.0) >= time {
+                        self.request(context, label);
+                    }
+                } else if self.stage == steps - 1 {
+                    if intro.is_none() {
+                        self.request(context, "04-workspace");
+                    }
+                } else if self.stage >= steps {
+                    assert!(app.intro.is_none());
+                    self.finish(context);
+                }
             }
-            self.finish(context);
+            Scenario::IntroSkip => match self.stage {
+                1 => {
+                    if intro.unwrap_or(0.0) >= 0.24 {
+                        // Кликаем по реальной кнопке «Настройки» под заставкой:
+                        // клик должен пропустить заставку, а не нажать кнопку.
+                        let target = context
+                            .read_response(Id::new("application_settings"))
+                            .map(|response| response.rect.center())
+                            .unwrap_or_else(|| context.screen_rect().center());
+                        context.input_mut(|input| {
+                            input.events.push(egui::Event::PointerMoved(target));
+                            input.events.push(egui::Event::PointerButton {
+                                pos: target,
+                                button: egui::PointerButton::Primary,
+                                pressed: true,
+                                modifiers: egui::Modifiers::NONE,
+                            });
+                        });
+                        self.notes.push(format!(
+                            "Клик по кнопке «Настройки» ({:.0},{:.0}) под заставкой отправлен настоящим pointer event на {:.2} с.",
+                            target.x,
+                            target.y,
+                            intro.unwrap_or(0.0)
+                        ));
+                        self.skipped = true;
+                        self.wait(0.08);
+                        self.stage = 2;
+                    }
+                }
+                2 => {
+                    if Instant::now() >= self.deadline {
+                        self.request(context, "01-skip-fade");
+                    }
+                }
+                3 => {
+                    if intro.is_none() {
+                        assert!(
+                            !app.settings_open,
+                            "невидимая кнопка «Настройки» под заставкой приняла клик"
+                        );
+                        self.notes.push(
+                            "После пропуска: intro = None, settings_open = false (клик не прошёл в workspace)."
+                                .into(),
+                        );
+                        self.request(context, "02-workspace");
+                    }
+                }
+                4 => {
+                    assert!(app.intro.is_none());
+                    self.finish(context);
+                }
+                _ => {}
+            },
+            Scenario::IntroSlow => match self.stage {
+                1 => {
+                    if intro.unwrap_or(0.0) >= 1.10 {
+                        self.request(context, "01-1.10-hold");
+                    }
+                }
+                2 => {
+                    if intro.unwrap_or(0.0) >= 1.72 {
+                        self.request(context, "02-1.72-waiting");
+                    }
+                }
+                3 => {
+                    if self.elapsed() >= 2.05 {
+                        app.init_ready = true;
+                        self.notes.push(
+                            "Инициализация завершилась на ~2.05 с (после 1.65 с): заставка уходит штатным zoom/fade."
+                                .into(),
+                        );
+                        self.wait(0.22);
+                        self.stage = 4;
+                    }
+                }
+                4 => {
+                    if Instant::now() >= self.deadline {
+                        self.request(context, "03-2.27-exit");
+                    }
+                }
+                5 => {
+                    if intro.is_none() {
+                        self.request(context, "04-workspace");
+                    }
+                }
+                6 => {
+                    assert!(app.intro.is_none());
+                    self.finish(context);
+                }
+                _ => {}
+            },
+            Scenario::IntroError => {
+                const SCHEDULE: [(f32, &str); 2] = [
+                    (1.10, "01-1.10-error-timeline"),
+                    (1.42, "02-1.42-error-exit"),
+                ];
+                if self.stage <= 2 {
+                    let (time, label) = SCHEDULE[self.stage - 1];
+                    if intro.unwrap_or(0.0) >= time {
+                        self.request(context, label);
+                    }
+                } else if self.stage == 3 {
+                    if intro.is_none() {
+                        self.request(context, "03-error-screen");
+                    }
+                } else if self.stage >= 4 {
+                    let retry = context.read_response(Id::new("retry_initialization_screen"));
+                    assert!(
+                        retry.is_some(),
+                        "после заставки экран ошибки инициализации не показан"
+                    );
+                    assert!(app.init_error.is_some(), "ошибка инициализации скрыта");
+                    self.notes.push(
+                        "После заставки показан экран «Ошибка инициализации» с кнопкой «Повторить»; ошибка не скрыта."
+                            .into(),
+                    );
+                    self.finish(context);
+                }
+            }
+            Scenario::IntroRepeat => match self.stage {
+                1 => {
+                    if intro.unwrap_or(0.0) >= 1.10 {
+                        self.request(context, "01-first-1.10-hold");
+                    }
+                }
+                2 => {
+                    if intro.is_none() {
+                        // Повтор заставки той же кнопкой настроек: новое состояние Intro.
+                        app.intro = Some(Intro::new(false));
+                        self.notes
+                            .push("Первый показ завершён; заставка запущена повторно.".into());
+                        self.stage = 3;
+                    }
+                }
+                3 => {
+                    if intro.unwrap_or(0.0) >= 0.50 {
+                        self.request(context, "02-repeat-0.50-arc");
+                    }
+                }
+                4 => {
+                    if intro.unwrap_or(0.0) >= 1.10 {
+                        self.request(context, "03-repeat-1.10-hold");
+                    }
+                }
+                5 => {
+                    if intro.is_none() {
+                        self.notes
+                            .push("Повторная заставка завершилась и снова удалена.".into());
+                        self.request(context, "04-workspace-after-repeat");
+                    }
+                }
+                6 => {
+                    assert!(app.intro.is_none());
+                    self.finish(context);
+                }
+                _ => {}
+            },
+            _ => unreachable!("update_intro вызван для другого сценария"),
         }
     }
 
@@ -252,7 +485,7 @@ impl Capture {
         match self.stage {
             0 => self.stage = 100,
             100 => {
-                app.intro.disable();
+                app.disable_intro();
                 let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("artifacts/visual-fixtures");
                 app.spawn_import(root.join("large"));
                 app.spawn_import(root.join("soft"));
@@ -375,7 +608,7 @@ impl Capture {
         match self.stage {
             0 => self.stage = 200,
             200 => {
-                app.intro.disable();
+                app.disable_intro();
                 let path = self
                     .real_map
                     .clone()
@@ -510,7 +743,7 @@ impl Capture {
     fn update_workspace(&mut self, app: &mut SkinBuilderApp, context: &egui::Context) {
         match self.stage {
             0 => {
-                app.intro.disable();
+                app.disable_intro();
                 let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("artifacts/visual-fixtures");
                 app.spawn_import(root.join("large"));
                 app.spawn_import(root.join("soft"));

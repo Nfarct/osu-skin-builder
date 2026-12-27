@@ -59,6 +59,7 @@ pub struct SkinBuilderApp {
     include_credits: bool,
     ui_scale: UiScale,
     playback: Playback,
+    reference: preview::ReferenceOverlay,
     preview_session: PreviewSession,
     preview_audio: PreviewAudio,
     replay_library_open: bool,
@@ -76,7 +77,8 @@ pub struct SkinBuilderApp {
     settings: UiSettings,
     settings_path: PathBuf,
     settings_open: bool,
-    intro: Intro,
+    intro: Option<Intro>,
+    intro_transform_active: bool,
     init_ready: bool,
     init_error: Option<String>,
     clear_confirmation: Option<(Category, usize)>,
@@ -403,6 +405,7 @@ impl SkinBuilderApp {
             include_credits: true,
             ui_scale: UiScale::new(1.0),
             playback: Playback::default(),
+            reference: preview::ReferenceOverlay::default(),
             preview_session: PreviewSession::new(cache_dir.clone()),
             preview_audio: PreviewAudio::default(),
             replay_library_open: false,
@@ -420,7 +423,8 @@ impl SkinBuilderApp {
             settings: UiSettings::default(),
             settings_path: UiSettings::path(),
             settings_open: false,
-            intro: Intro::new(false),
+            intro: Some(Intro::new(false)),
+            intro_transform_active: false,
             init_ready: false,
             init_error: None,
             clear_confirmation: None,
@@ -453,6 +457,46 @@ impl SkinBuilderApp {
         });
     }
 
+    /// Заставка блокирует ввод рабочего пространства, пока активна.
+    fn intro_blocks_input(&self) -> bool {
+        self.intro
+            .as_ref()
+            .is_some_and(Intro::blocks_input)
+    }
+
+    /// Синхронный прогресс проявления workspace (одинаков для всех панелей).
+    fn intro_region_progress(&self, index: usize) -> f32 {
+        self.intro
+            .as_ref()
+            .map_or(1.0, |intro| intro.region_progress(index))
+    }
+
+    /// Удалить состояние заставки (завершена, пропущена или отключена настройкой).
+    pub(crate) fn disable_intro(&mut self) {
+        self.intro = None;
+    }
+
+    /// Синхронное появление workspace: общий fade + scale 0.99 → 1 на слое
+    /// фоновых панелей. Во время заставки ввод всё равно заблокирован.
+    fn apply_intro_workspace_transform(&mut self, context: &egui::Context) {
+        let scale = self.intro.as_ref().map_or(1.0, Intro::workspace_scale);
+        if (scale - 1.0).abs() > 1.0e-4 {
+            let centre = context.screen_rect().center();
+            let translation = centre.to_vec2() * (1.0 - scale);
+            context.set_transform_layer(
+                egui::LayerId::background(),
+                egui::emath::TSTransform::new(translation, scale),
+            );
+            self.intro_transform_active = true;
+        } else if self.intro_transform_active {
+            context.set_transform_layer(
+                egui::LayerId::background(),
+                egui::emath::TSTransform::IDENTITY,
+            );
+            self.intro_transform_active = false;
+        }
+    }
+
     fn receive_messages(&mut self, context: &egui::Context) {
         while let Ok(message) = self.receiver.try_recv() {
             self.busy = None;
@@ -463,8 +507,11 @@ impl SkinBuilderApp {
                         self.project.preview = settings.preview.clone();
                         self.motion.set_reduced_motion(settings.reduced_motion);
                         self.playback.playing = !settings.reduced_motion;
+                        if let Some(intro) = self.intro.as_mut() {
+                            intro.set_reduced_motion(settings.reduced_motion);
+                        }
                         if !settings.show_intro {
-                            self.intro.disable();
+                            self.disable_intro();
                         }
                         self.settings = settings;
                         self.init_ready = true;
@@ -900,7 +947,7 @@ impl SkinBuilderApp {
     }
 
     fn handle_shortcuts(&mut self, context: &egui::Context) {
-        if self.intro.blocks_input() {
+        if self.intro_blocks_input() {
             return;
         }
         let escape =
@@ -974,10 +1021,10 @@ impl SkinBuilderApp {
                     .inner_margin(egui::Margin::symmetric(16, 7)),
             )
             .show(context, |ui| {
-                if self.intro.blocks_input() {
+                if self.intro_blocks_input() {
                     ui.disable();
                 }
-                ui.set_opacity(self.intro.region_progress(0));
+                ui.set_opacity(self.intro_region_progress(0));
                 let width = ui.available_width();
                 let compact = width < 1120.0;
                 let micro = width < 820.0;
@@ -1379,10 +1426,10 @@ impl SkinBuilderApp {
                     .inner_margin(egui::Margin::symmetric(18, 10)),
             )
             .show(context, |ui| {
-                if self.intro.blocks_input() {
+                if self.intro_blocks_input() {
                     ui.disable();
                 }
-                ui.set_opacity(self.intro.region_progress(0));
+                ui.set_opacity(self.intro_region_progress(0));
                 let selected = registry::total_selected(&self.project);
                 let total = registry::REGISTRY.len();
                 let compact = ui.available_width() < 900.0;
@@ -1509,10 +1556,10 @@ impl SkinBuilderApp {
                     .inner_margin(egui::Margin::symmetric(10, 12)),
             )
             .show(context, |ui| {
-                if self.intro.blocks_input() {
+                if self.intro_blocks_input() {
                     ui.disable();
                 }
-                ui.set_opacity(self.intro.region_progress(1));
+                ui.set_opacity(self.intro_region_progress(1));
                 if !compact {
                     ui.label(RichText::new("Библиотека элементов").font(theme::display_font(15.0)));
                     ui.add_space(12.0);
@@ -1635,10 +1682,10 @@ impl SkinBuilderApp {
             )
             .show(context, |ui| {
                 ui.painter().rect_filled(ui.max_rect(), 0.0, theme::APP_BG);
-                if self.intro.blocks_input() {
+                if self.intro_blocks_input() {
                     ui.disable();
                 }
-                ui.set_opacity(self.intro.region_progress(2));
+                ui.set_opacity(self.intro_region_progress(2));
                 let selected = registry::selected_count(&self.project, self.category);
                 let total = registry::elements_in(self.category).count();
                 ui.label(
@@ -1670,6 +1717,7 @@ impl SkinBuilderApp {
                 if let Some(previous) = self.previous_category.filter(|_| transition < 1.0) {
                     let rect = scene_rect.translate(Vec2::new(-6.0 * (1.0 - transition), 0.0));
                     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(rect), |ui| {
+                        ui.set_clip_rect(scene_rect.intersect(ui.clip_rect()));
                         ui.disable();
                         ui.set_opacity(1.0 - transition);
                         self.element_list(ui, context, previous);
@@ -1677,6 +1725,7 @@ impl SkinBuilderApp {
                 }
                 let rect = scene_rect.translate(Vec2::new(8.0 * (1.0 - transition), 0.0));
                 ui.allocate_new_ui(egui::UiBuilder::new().max_rect(rect), |ui| {
+                    ui.set_clip_rect(scene_rect.intersect(ui.clip_rect()));
                     ui.set_opacity(transition);
                     self.element_list(ui, context, self.category);
                 });
@@ -1709,39 +1758,54 @@ impl SkinBuilderApp {
             theme::body_font(theme::type_scale::BODY),
             theme::TEXT_SECONDARY,
         );
-        let buttons =
-            egui::Rect::from_center_size(centre + Vec2::new(0.0, 58.0), Vec2::new(302.0, 36.0));
+        let row_width = available.width().min(312.0).max(160.0);
+        let stacked = row_width < 260.0;
+        let buttons = egui::Rect::from_center_size(
+            centre + Vec2::new(0.0, if stacked { 76.0 } else { 58.0 }),
+            Vec2::new(row_width, if stacked { 80.0 } else { 36.0 }),
+        );
         ui.allocate_new_ui(egui::UiBuilder::new().max_rect(buttons), |ui| {
-            ui.horizontal(|ui| {
+            let gap = ui.spacing().item_spacing.x;
+            let button_width = if stacked {
+                row_width
+            } else {
+                ((row_width - gap) * 0.5).max(80.0)
+            };
+            let draw_buttons = |ui: &mut egui::Ui, app: &mut Self| {
                 if widgets::button(
                     ui,
-                    &mut self.motion,
+                    &mut app.motion,
                     Id::new("empty_add_archive"),
                     Some(Icon::Add),
                     "Добавить скин",
                     ButtonStyle::AccentSurface,
                     true,
-                    Vec2::new(154.0, 36.0),
+                    Vec2::new(button_width, 36.0),
                 )
                 .clicked()
                 {
-                    self.import_archive();
+                    app.import_archive();
                 }
                 if widgets::button(
                     ui,
-                    &mut self.motion,
+                    &mut app.motion,
                     Id::new("empty_add_folder"),
                     Some(Icon::Folder),
                     "Выбрать папку",
                     ButtonStyle::Secondary,
                     true,
-                    Vec2::new(148.0, 36.0),
+                    Vec2::new(button_width, 36.0),
                 )
                 .clicked()
                 {
-                    self.import_folder();
+                    app.import_folder();
                 }
-            });
+            };
+            if stacked {
+                ui.vertical(|ui| draw_buttons(ui, self));
+            } else {
+                ui.horizontal(|ui| draw_buttons(ui, self));
+            }
         });
     }
 
@@ -2575,8 +2639,8 @@ impl SkinBuilderApp {
             .show(context, |ui| {
                 ui.painter()
                     .rect_filled(ui.max_rect(), 0.0, theme::PREVIEW_DARK);
-                let entrance = self.intro.region_progress(3);
-                if self.intro.blocks_input() {
+                let entrance = self.intro_region_progress(3);
+                if self.intro_blocks_input() {
                     ui.disable();
                 }
                 ui.set_opacity(entrance);
@@ -2648,7 +2712,7 @@ impl SkinBuilderApp {
                 let rect = scene_rect.translate(Vec2::new(6.0 * (1.0 - transition), 0.0));
                 ui.allocate_new_ui(egui::UiBuilder::new().max_rect(rect), |ui| {
                     ui.set_opacity(entrance * transition);
-                    preview::show(
+                    preview::show_with_reference(
                         ui,
                         context,
                         &self.project,
@@ -2658,6 +2722,7 @@ impl SkinBuilderApp {
                         &mut self.motion,
                         &mut self.playback,
                         self.settings.decorative_effects,
+                        Some(&self.reference),
                     );
                 });
                 if transition >= 1.0 {
@@ -3075,7 +3140,7 @@ impl SkinBuilderApp {
             });
     }
 
-    fn preview_controls(&mut self, ui: &mut egui::Ui, _context: &egui::Context) {
+    fn preview_controls(&mut self, ui: &mut egui::Ui, context: &egui::Context) {
         let compact = ui.available_width() < 650.0;
         let real_mode = self.preview_session.state.mode
             != osu_skin_builder::core::preview_engine::PreviewMode::Layout;
@@ -3227,7 +3292,29 @@ impl SkinBuilderApp {
                                 if speed_half { 1.0 } else { 0.5 };
                         }
                     }
+                    if widgets::button(
+                        ui,
+                        &mut self.motion,
+                        Id::new("preview_reference_toggle"),
+                        None,
+                        "Эталон",
+                        if self.reference.enabled {
+                            ButtonStyle::AccentSurface
+                        } else {
+                            ButtonStyle::Secondary
+                        },
+                        true,
+                        Vec2::new(if compact { 58.0 } else { 66.0 }, 30.0),
+                    )
+                    .on_hover_text("Сравнить с эталонным скриншотом из игры")
+                    .clicked()
+                    {
+                        self.reference.open = !self.reference.open;
+                    }
                 });
+                if self.reference.open {
+                    self.reference_comparison_panel(ui, context);
+                }
                 if self.preview_tab == PreviewTab::Gameplay && real_mode {
                     ui.horizontal(|ui| {
                         let duration = self.preview_session.duration();
@@ -3832,6 +3919,100 @@ impl SkinBuilderApp {
         }
     }
 
+    fn reference_comparison_panel(&mut self, ui: &mut egui::Ui, _context: &egui::Context) {
+        egui::Frame::new()
+            .fill(theme::SURFACE)
+            .corner_radius(6)
+            .inner_margin(egui::Margin::symmetric(8, 6))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut self.reference.enabled, "Наложение");
+                    if widgets::button(
+                        ui,
+                        &mut self.motion,
+                        Id::new("reference_pick_screenshot"),
+                        Some(Icon::Folder),
+                        "Скриншот…",
+                        ButtonStyle::Secondary,
+                        true,
+                        Vec2::new(104.0, 26.0),
+                    )
+                    .clicked()
+                        && let Some(path) = rfd::FileDialog::new()
+                            .add_filter("Изображения", &["png", "jpg", "jpeg", "webp"])
+                            .pick_file()
+                    {
+                        self.reference.screenshot_path = Some(path);
+                        self.reference.enabled = true;
+                    }
+                    ui.label(
+                        RichText::new("Время (мс):")
+                            .font(theme::mono_font(11.0))
+                            .color(theme::TEXT_SECONDARY),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut self.reference.timestamp_ms)
+                            .speed(10.0)
+                            .range(0.0..=600_000.0),
+                    );
+                    if widgets::button(
+                        ui,
+                        &mut self.motion,
+                        Id::new("reference_seek_pause"),
+                        None,
+                        "К времени и пауза",
+                        ButtonStyle::Secondary,
+                        true,
+                        Vec2::new(124.0, 26.0),
+                    )
+                    .clicked()
+                    {
+                        self.preview_session.state.playing = false;
+                        self.preview_session.seek(self.reference.timestamp_ms);
+                        self.reference.enabled = true;
+                    }
+                    ui.label(
+                        RichText::new("Прозрачность:")
+                            .font(theme::mono_font(11.0))
+                            .color(theme::TEXT_SECONDARY),
+                    );
+                    ui.add(egui::Slider::new(&mut self.reference.opacity, 0.0..=1.0).show_value(false));
+                    ui.checkbox(&mut self.reference.show_playfield_bounds, "Playfield");
+                    ui.checkbox(&mut self.reference.show_object_centers, "Центры");
+                    ui.checkbox(&mut self.reference.difference_mode, "Разница");
+                });
+                if !self.reference.cases.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Эталоны:")
+                                .font(theme::body_font(11.0))
+                                .color(theme::TEXT_SECONDARY),
+                        );
+                        let mut chosen: Option<usize> = None;
+                        egui::ComboBox::from_id_salt("reference_cases_combo")
+                            .selected_text("Выбрать из reference_cases.json")
+                            .show_ui(ui, |ui| {
+                                for (index, case) in self.reference.cases.iter().enumerate() {
+                                    let label = format!("{} @ {:.0} мс", case.notes, case.time_ms);
+                                    if ui.selectable_label(false, label).clicked() {
+                                        chosen = Some(index);
+                                    }
+                                }
+                            });
+                        if let Some(index) = chosen
+                            && let Some(case) = self.reference.cases.get(index).cloned()
+                        {
+                            self.reference.screenshot_path = Some(case.screenshot_path);
+                            self.reference.timestamp_ms = case.time_ms;
+                            self.reference.enabled = true;
+                            self.preview_session.state.playing = false;
+                            self.preview_session.seek(case.time_ms);
+                        }
+                    });
+                }
+            });
+    }
+
     fn settings_drawer(&mut self, context: &egui::Context) {
         let openness = self.motion.value(
             context,
@@ -3980,7 +4161,7 @@ impl SkinBuilderApp {
                                     &mut self.motion,
                                     Id::new("replay_intro"),
                                     Some(Icon::Replay),
-                                    "Показать заставку снова",
+                                    "Повторить заставку",
                                     ButtonStyle::Secondary,
                                     true,
                                     Vec2::new(ui.available_width(), 34.0),
@@ -4209,7 +4390,8 @@ impl SkinBuilderApp {
             self.save_settings(context);
         }
         if replay_intro {
-            self.intro.replay(self.settings.reduced_motion);
+            self.settings_open = false;
+            self.intro = Some(Intro::new(self.settings.reduced_motion));
         }
     }
 
@@ -4556,6 +4738,7 @@ impl eframe::App for SkinBuilderApp {
             self.capture = capture;
         }
         self.receive_messages(context);
+        self.apply_intro_workspace_transform(context);
         self.ui_scale.sync(context);
         self.handle_shortcuts(context);
         self.top_panel(context);
@@ -4567,11 +4750,26 @@ impl eframe::App for SkinBuilderApp {
         self.replay_library_dialog(context);
         self.show_dialogs(context);
         self.show_toasts(context);
-        let intro = self
-            .intro
-            .show(context, self.init_ready, self.init_error.as_deref());
-        if intro.retry_clicked {
-            self.spawn_initialization();
+        let mut intro_finished = false;
+        if let Some(intro) = self.intro.as_mut() {
+            let output = intro.show(context, self.init_ready, self.init_error.as_deref());
+            intro_finished = output.finished;
+        }
+        if intro_finished {
+            // Состояние анимации заставки удаляется после завершения.
+            self.intro = None;
+        }
+        self.apply_intro_workspace_transform(context);
+        if self.intro.is_none() {
+            if let Some(error) = self.init_error.clone() {
+                // Ошибка инициализации не скрывается заставкой: после неё
+                // показывается обычный экран ошибки с кнопкой «Повторить».
+                let mut retry = false;
+                super::intro::init_error_screen(context, &error, &mut retry);
+                if retry {
+                    self.spawn_initialization();
+                }
+            }
         }
         if self.audio.is_active() {
             context.request_repaint_after(std::time::Duration::from_millis(100));
@@ -4804,7 +5002,7 @@ mod tests {
     fn app_with_fixtures() -> SkinBuilderApp {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
         let mut app = SkinBuilderApp::new();
-        app.intro.disable();
+        app.disable_intro();
         app.project.sources = vec![
             import_path(&root.join("skin_a"), 1).expect("skin_a"),
             import_path(&root.join("skin_b"), 2).expect("skin_b"),

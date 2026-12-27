@@ -83,6 +83,13 @@ impl PreviewAudio {
         }
     }
 
+    /// Текущая позиция дека в миллисекундах (для диагностики синхронизации).
+    pub fn position_ms(&self) -> Option<f64> {
+        self.player
+            .as_ref()
+            .map(|player| player.get_pos().as_secs_f64() * 1000.0)
+    }
+
     /// Загружен ли файл для текущего трека.
     pub fn is_loaded(&self) -> bool {
         self.player.is_some()

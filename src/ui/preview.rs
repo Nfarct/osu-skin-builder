@@ -154,10 +154,12 @@ impl Renderer<'_> {
             .and_then(PreviewSession::background_path)
         {
             let key = AssetKey::standalone(path);
-            let ready = matches!(
-                self.textures.state(self.context, &key),
-                TextureSnapshot::Ready(_)
-            );
+            let snapshot = self.textures.state(self.context, &key);
+            let ready = matches!(snapshot, TextureSnapshot::Ready(_));
+            let failure = match snapshot {
+                TextureSnapshot::Failed(error) => Some(error),
+                _ => None,
+            };
             let mix = self.motion.texture(
                 self.context,
                 Id::new(("preview", "beatmap_background")),
@@ -165,7 +167,11 @@ impl Renderer<'_> {
                 ready,
             );
             if !self.paint_background(&mix) && mix.previous.is_none() {
-                self.scene_message("Загрузка фона карты…");
+                if let Some(error) = failure {
+                    self.scene_message(&format!("Не удалось загрузить фон карты: {error}"));
+                } else {
+                    self.scene_message("Загрузка фона карты…");
+                }
             }
             let dim = self.project.preview.background_dim.clamp(0.0, 1.0);
             self.painter.rect_filled(
@@ -680,6 +686,9 @@ impl Renderer<'_> {
         }
     }
 
+    /// Демо-HUD режима «Макет»: примерные цифры для подбора элементов скина.
+    /// В реальных режимах (`map_gameplay`) HUD не рисуется, чтобы не выдумывать
+    /// live score, combo и judgement'ы.
     fn hud(&mut self, scene: f32) {
         let hits = [1.40, 2.00, 2.60, 3.05, 3.55, 4.15, 4.75]
             .into_iter()

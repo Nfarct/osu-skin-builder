@@ -2849,6 +2849,17 @@ impl SkinBuilderApp {
                                 (PreviewMode::Replay, "Реплей"),
                             ] {
                                 let selected = self.preview_session.state.mode == mode;
+                                let hint = match mode {
+                                    PreviewMode::Layout => {
+                                        "Демонстрационный макет скина: примерные цифры HUD, не данные игры"
+                                    }
+                                    PreviewMode::Map => {
+                                        "Реальный предпросмотр карты: объекты и время из .osu, без выдуманного HUD"
+                                    }
+                                    PreviewMode::Replay => {
+                                        "Карта с курсором и нажатиями из .osr; live score, combo и judgement'ы не выдумываются"
+                                    }
+                                };
                                 if widgets::button(
                                     ui,
                                     &mut self.motion,
@@ -2861,8 +2872,9 @@ impl SkinBuilderApp {
                                         ButtonStyle::Ghost
                                     },
                                     true,
-                                    Vec2::new(62.0, 28.0),
+                                    Vec2::new(72.0, 28.0),
                                 )
+                                .on_hover_text(hint)
                                 .clicked()
                                 {
                                     if mode == PreviewMode::Map
@@ -3017,7 +3029,9 @@ impl SkinBuilderApp {
                                             }
                                         }
                                     });
-                            } else if self.preview_session.current_map().is_some() {
+                            } else if self.preview_session.current_map().is_some()
+                                && self.preview_session.replay.is_none()
+                            {
                                 ui.label(
                                     RichText::new("Нет совместимых реплеев")
                                         .font(theme::body_font(10.5))
@@ -3449,14 +3463,10 @@ impl SkinBuilderApp {
         else {
             return;
         };
-        match paths.len() {
-            0 => {}
-            1 => {
-                if let Some(path) = paths.into_iter().next() {
-                    self.spawn_replay(path, false);
-                }
-            }
-            _ => self.import_selected_replays(paths),
+        if !paths.is_empty() {
+            // Любой выбор через «Реплей» (один или несколько файлов) попадает
+            // в библиотеку; одиночный совместимый реплей сразу привязывается.
+            self.import_selected_replays(paths);
         }
     }
 
@@ -4761,5 +4771,179 @@ fn safe_file_name(name: &str) -> String {
         "mixed-skin".into()
     } else {
         sanitized
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use osu_skin_builder::core::{
+        importer::import_path,
+        preview_engine::{
+            BeatmapDocument, BeatmapSetDocument, PreviewMode, ReplayFrame, ReplayMetadata,
+            ReplayTrack,
+        },
+    };
+
+    use super::*;
+
+    const MAP: &str = "osu file format v14\n[General]\nAudioFilename: song.mp3\n[Difficulty]\nApproachRate:5\n[HitObjects]\n256,192,1000,1,0\n";
+
+    fn app_with_fixtures() -> SkinBuilderApp {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let mut app = SkinBuilderApp::new();
+        app.intro.disable();
+        app.project.sources = vec![
+            import_path(&root.join("skin_a"), 1).expect("skin_a"),
+            import_path(&root.join("skin_b"), 2).expect("skin_b"),
+        ];
+        app
+    }
+
+    /// Привязывает карту и подходящий ей реплей: история не должна их трогать.
+    fn attach_real_preview(app: &mut SkinBuilderApp) {
+        let map = BeatmapDocument::parse(
+            MAP.as_bytes(),
+            PathBuf::from("album").join("fixture.osu"),
+        )
+        .expect("fixture map");
+        let md5 = map.md5.clone();
+        app.preview_session.set_map_set(BeatmapSetDocument {
+            root: PathBuf::from("album"),
+            maps: vec![map],
+        });
+        app.preview_session.set_mode(PreviewMode::Replay);
+        app.preview_session
+            .set_replay(ReplayTrack {
+                metadata: ReplayMetadata {
+                    game_mode: 0,
+                    beatmap_md5: md5,
+                    player_name: "Fixture".into(),
+                    ..Default::default()
+                },
+                frames: vec![
+                    ReplayFrame {
+                        time: 0.0,
+                        position: [0.0, 0.0],
+                        keys: 0,
+                    },
+                    ReplayFrame {
+                        time: 5000.0,
+                        position: [320.0, 240.0],
+                        keys: 0,
+                    },
+                ],
+                rng_seed: None,
+            })
+            .expect("совместимый реплей");
+        app.preview_session.seek(750.0);
+        app.preview_session.state.playing = true;
+        app.settings.interface_scale = 1.25;
+        app.settings.preview.circle_size = 5.5;
+        app.settings.reduced_motion = true;
+    }
+
+    /// Всё, что не является выбором/источниками и не должно меняться от undo/redo.
+    fn preserved_state(app: &SkinBuilderApp) -> (String, String, PreviewMode, f64, bool, f64, f32, f32, bool) {
+        let map = app.preview_session.current_map().expect("карта").md5.clone();
+        let replay = app
+            .preview_session
+            .replay
+            .as_ref()
+            .map(|replay| replay.metadata.beatmap_md5.clone())
+            .expect("реплей");
+        (
+            map,
+            replay,
+            app.preview_session.state.mode,
+            app.preview_session.state.time,
+            app.preview_session.state.playing,
+            app.preview_session.state.speed,
+            app.settings.interface_scale,
+            app.settings.preview.circle_size,
+            app.settings.reduced_motion,
+        )
+    }
+
+    #[test]
+    fn undo_redo_selection_and_bulk_keep_map_replay_and_settings() {
+        let context = egui::Context::default();
+        let mut app = app_with_fixtures();
+        attach_real_preview(&mut app);
+        let preserved = preserved_state(&app);
+
+        // Выбор источника записывает историю; повтор того же выбора — нет.
+        app.select_source(&context, "hitcircle", Some(1));
+        app.select_source(&context, "hitcircle", Some(1));
+        assert_eq!(app.project.selections.get("hitcircle"), Some(&1));
+        assert_eq!(app.history_undo.len(), 1, "повторный выбор не создаёт запись");
+        assert!(app.history_redo.is_empty());
+
+        app.undo_last(&context);
+        assert_eq!(app.project.selections.get("hitcircle"), None);
+        assert_eq!(app.history_redo.len(), 1);
+        assert_eq!(preserved_state(&app), preserved, "undo не меняет карту/реплей/настройки");
+
+        app.redo_history(&context);
+        assert_eq!(app.project.selections.get("hitcircle"), Some(&1));
+        assert_eq!(app.history_undo.len(), 1);
+        assert_eq!(preserved_state(&app), preserved, "redo не меняет карту/реплей/настройки");
+
+        // Массовое действие и его отмена/повтор.
+        app.category = Category::Gameplay;
+        app.apply_bulk(&context, BulkAction::TakeAll(2));
+        let after_bulk = app.project.selections.clone();
+        assert_ne!(
+            app.project.selections.get("hitcircle"),
+            Some(&1),
+            "TakeAll из второго скина должен перезаписать hitcircle"
+        );
+        assert_eq!(app.history_undo.len(), 2);
+
+        app.undo_last(&context);
+        assert_eq!(app.project.selections.get("hitcircle"), Some(&1));
+        assert_eq!(preserved_state(&app), preserved);
+        app.redo_history(&context);
+        assert_eq!(app.project.selections, after_bulk);
+        assert_eq!(preserved_state(&app), preserved);
+
+        app.apply_bulk(&context, BulkAction::Clear);
+        assert!(registry::elements_in(Category::Gameplay)
+            .all(|element| !app.project.selections.contains_key(element.id)));
+        app.undo_last(&context);
+        assert_eq!(app.project.selections, after_bulk);
+        assert_eq!(preserved_state(&app), preserved);
+        app.redo_history(&context);
+        assert!(registry::elements_in(Category::Gameplay)
+            .all(|element| !app.project.selections.contains_key(element.id)));
+        assert_eq!(preserved_state(&app), preserved);
+    }
+
+    #[test]
+    fn undo_source_removal_restores_sources_and_keeps_preview() {
+        let context = egui::Context::default();
+        let mut app = app_with_fixtures();
+        attach_real_preview(&mut app);
+        app.select_source(&context, "hitcircle", Some(2));
+        let preserved = preserved_state(&app);
+        let selections = app.project.selections.clone();
+
+        app.remove_source_now(&context, 2);
+        assert_eq!(app.project.sources.len(), 1);
+        assert!(!app.project.selections.contains_key("hitcircle"));
+        assert_eq!(preserved_state(&app), preserved, "удаление источника не трогает карту/реплей");
+
+        app.undo_last(&context);
+        assert_eq!(app.project.sources.len(), 2);
+        assert_eq!(app.project.selections, selections);
+        assert_eq!(preserved_state(&app), preserved, "undo удаления не трогает карту/реплей");
+
+        app.redo_history(&context);
+        assert_eq!(app.project.sources.len(), 1);
+        assert!(!app.project.selections.contains_key("hitcircle"));
+        assert_eq!(preserved_state(&app), preserved, "redo удаления не трогает карту/реплей");
+
+        app.undo_last(&context);
+        assert_eq!(app.project.sources.len(), 2);
+        assert_eq!(app.project.selections, selections);
     }
 }

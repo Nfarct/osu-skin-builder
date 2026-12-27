@@ -18,6 +18,13 @@ use super::{BulkAction, SkinBuilderApp};
 use crate::ui::{
     font_install_count, motion::timing, settings::UiSettings, texture::TextureMetrics,
 };
+use osu_skin_builder::core::preview_engine::{
+    BeatmapDocument, BeatmapSetDocument, PreviewMode, ReplayFrame, ReplayMetadata, ReplayTrack,
+};
+
+/// Неизменяемое undo/redo состояние реального предпросмотра: режим, время,
+/// признак воспроизведения, карта, игрок реплея и настройки.
+type PreservedPreview = (PreviewMode, f64, bool, String, String, f32, f32, bool);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scenario {
@@ -35,6 +42,8 @@ enum Scenario {
     Resize,
     Scale,
     Responsive,
+    History,
+    RealMap,
 }
 
 impl Scenario {
@@ -54,6 +63,8 @@ impl Scenario {
             "resize" => Self::Resize,
             "scale" => Self::Scale,
             "responsive" => Self::Responsive,
+            "history" => Self::History,
+            "real_map" => Self::RealMap,
             other => panic!("Неизвестный capture-сценарий: {other}"),
         }
     }
@@ -74,6 +85,8 @@ impl Scenario {
             Self::Resize => "resize",
             Self::Scale => "scale",
             Self::Responsive => "responsive",
+            Self::History => "history",
+            Self::RealMap => "real-map",
         }
     }
 }
@@ -99,6 +112,13 @@ pub struct Capture {
     scale_fonts: usize,
     scale_mismatch: u8,
     responsive_index: usize,
+    history_after_bulk: Option<BTreeMap<String, u64>>,
+    history_preserved: Option<PreservedPreview>,
+    real_map: Option<PathBuf>,
+    real_replay: Option<PathBuf>,
+    real_seek_ms: f64,
+    real_before_time: f64,
+    real_replay_bound: bool,
 }
 
 impl Capture {
@@ -130,6 +150,13 @@ impl Capture {
             scale_fonts: 0,
             scale_mismatch: 0,
             responsive_index: 0,
+            history_after_bulk: None,
+            history_preserved: None,
+            real_map: std::env::var_os("OSB_CAPTURE_MAP").map(PathBuf::from),
+            real_replay: std::env::var_os("OSB_CAPTURE_REPLAY").map(PathBuf::from),
+            real_seek_ms: env_f32("OSB_CAPTURE_SEEK_MS", 3000.0) as f64,
+            real_before_time: 0.0,
+            real_replay_bound: false,
         })
     }
 
@@ -169,6 +196,8 @@ impl Capture {
         }
         match self.scenario {
             Scenario::Intro | Scenario::IntroSkip => self.update_intro(app, context),
+            Scenario::History => self.update_history(app, context),
+            Scenario::RealMap => self.update_real_map(app, context),
             _ => self.update_workspace(app, context),
         }
         context.request_repaint_after(Duration::from_millis(16));
@@ -214,6 +243,267 @@ impl Capture {
                     .push("Workspace доступен после плавного пропуска.".into());
             }
             self.finish(context);
+        }
+    }
+
+    /// Сценарий `history`: undo/redo через настоящие события клавиатуры
+    /// (Ctrl+Z / Ctrl+Shift+Z) не должны менять карту, реплей и настройки.
+    fn update_history(&mut self, app: &mut SkinBuilderApp, context: &egui::Context) {
+        match self.stage {
+            0 => self.stage = 100,
+            100 => {
+                app.intro.disable();
+                let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("artifacts/visual-fixtures");
+                app.spawn_import(root.join("large"));
+                app.spawn_import(root.join("soft"));
+                self.stage = 101;
+            }
+            101 => {
+                if !app.init_ready || app.project.sources.len() != 2 || app.busy.is_some() {
+                    return;
+                }
+                let first = app.project.sources[0].id;
+                for category in [
+                    Category::Gameplay,
+                    Category::Cursor,
+                    Category::Numbers,
+                    Category::SkinIni,
+                    Category::Hitsounds,
+                ] {
+                    registry::take_all(&mut app.project, category, first);
+                }
+                app.selection_changed();
+                app.active_skin = Some(first);
+                app.toasts.clear();
+                app.playback.playing = false;
+                app.project.result_name = "Prism × Whisper".into();
+                attach_history_preview(app);
+                self.history_preserved = Some(preserved_preview(app));
+                self.snapshot = Some(app.project.selections.clone());
+                self.stage = 102;
+                self.wait(0.9);
+            }
+            102 => {
+                if Instant::now() < self.deadline {
+                    return;
+                }
+                let other = app.project.sources[1].id;
+                app.apply_bulk(context, BulkAction::TakeAll(other));
+                self.history_after_bulk = Some(app.project.selections.clone());
+                assert_ne!(
+                    Some(&app.project.selections),
+                    self.snapshot.as_ref(),
+                    "массовое действие не изменило выбор"
+                );
+                self.notes.push(
+                    "Массовое «Взять всё» из второго скина; карта и реплей привязаны.".into(),
+                );
+                self.stage = 103;
+                self.wait(0.35);
+            }
+            103 => self.request(context, "history-bulk"),
+            104 => {
+                push_ctrl_key(context, egui::Key::Z, egui::Modifiers::CTRL);
+                self.stage = 105;
+                self.wait(0.2);
+            }
+            105 => {
+                if Instant::now() < self.deadline {
+                    return;
+                }
+                assert_eq!(
+                    Some(&app.project.selections),
+                    self.snapshot.as_ref(),
+                    "Ctrl+Z не восстановил выбор"
+                );
+                assert_eq!(app.history_redo.len(), 1, "Ctrl+Z не записал повтор");
+                let preserved = preserved_preview(app);
+                assert_eq!(
+                    Some(&preserved),
+                    self.history_preserved.as_ref(),
+                    "Ctrl+Z изменил карту, реплей или настройки"
+                );
+                self.notes.push(format!(
+                    "Ctrl+Z (событие клавиатуры): выбор восстановлен; redo={}; status={}.",
+                    app.history_redo.len(),
+                    app.status
+                ));
+                self.request(context, "history-undo");
+            }
+            106 => {
+                push_ctrl_key(
+                    context,
+                    egui::Key::Z,
+                    egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
+                );
+                self.stage = 107;
+                self.wait(0.2);
+            }
+            107 => {
+                if Instant::now() < self.deadline {
+                    return;
+                }
+                assert_eq!(
+                    Some(&app.project.selections),
+                    self.history_after_bulk.as_ref(),
+                    "Ctrl+Shift+Z не повторил массовое действие"
+                );
+                assert_eq!(app.history_undo.len(), 1, "Ctrl+Shift+Z не вернул запись");
+                let preserved = preserved_preview(app);
+                assert_eq!(
+                    Some(&preserved),
+                    self.history_preserved.as_ref(),
+                    "Ctrl+Shift+Z изменил карту, реплей или настройки"
+                );
+                self.notes.push(format!(
+                    "Ctrl+Shift+Z (событие клавиатуры): выбор повторён; undo={}; status={}; карта, реплей и настройки не изменились.",
+                    app.history_undo.len(),
+                    app.status
+                ));
+                self.request(context, "history-redo");
+            }
+            108 => self.finish(context),
+            _ => {}
+        }
+    }
+
+    /// Сценарий `real_map`: открывает настоящую карту (`.osu`/`.osz`) из
+    /// `OSB_CAPTURE_MAP`, по желанию реплей из `OSB_CAPTURE_REPLAY`, играет
+    /// реальный предпросмотр и снимает скриншот с фактическим состоянием часов
+    /// и аудио. Пути задаются окружением и не хранятся в коде.
+    fn update_real_map(&mut self, app: &mut SkinBuilderApp, context: &egui::Context) {
+        match self.stage {
+            0 => self.stage = 200,
+            200 => {
+                app.intro.disable();
+                let path = self.real_map.clone().expect(
+                    "сценарий real_map требует OSB_CAPTURE_MAP=/путь/к/карте.osu|.osz",
+                );
+                app.preview_tab = PreviewTab::Gameplay;
+                app.spawn_map(path);
+                self.stage = 201;
+                self.wait(0.4);
+            }
+            201 => {
+                if Instant::now() < self.deadline {
+                    return;
+                }
+                if app.busy.is_some() {
+                    return;
+                }
+                let Some(map) = app.preview_session.current_map().cloned() else {
+                    panic!(
+                        "Карта не загрузилась: status={}, init_error={:?}",
+                        app.status, app.init_error
+                    );
+                };
+                let audio = app.preview_session.audio_path();
+                self.notes.push(format!(
+                    "Карта: {} — {} [{}]; osu file format v{}; MD5 {}; AR {:.1}, CS {:.1}; аудио: {}.",
+                    map.metadata.artist,
+                    map.metadata.title,
+                    map.metadata.difficulty_name,
+                    map.format_version,
+                    map.md5,
+                    map.difficulty.approach_rate,
+                    map.difficulty.circle_size,
+                    audio
+                        .as_ref()
+                        .map(|path| path.display().to_string())
+                        .unwrap_or_else(|| "не указано".into()),
+                ));
+                app.preview_session.set_mode(PreviewMode::Map);
+                app.preview_session.seek(self.real_seek_ms);
+                app.preview_session.state.playing = true;
+                if let Some(path) = self.real_replay.clone() {
+                    match ReplayTrack::load(&path) {
+                        Ok(replay) => {
+                            let info = format!(
+                                "{} · кадров {} · mods {} · MD5 {} · длительность {:.0} мс",
+                                replay.metadata.player_name,
+                                replay.frames.len(),
+                                replay.metadata.mods,
+                                replay.metadata.beatmap_md5,
+                                replay.frames.last().map(|frame| frame.time).unwrap_or(0.0),
+                            );
+                            match app.preview_session.set_replay(replay) {
+                                Ok(()) => {
+                                    self.real_replay_bound = true;
+                                    self.notes.push(format!(
+                                        "Реплей {info}: привязан по точному MD5."
+                                    ));
+                                }
+                                Err(reason) => {
+                                    self.notes.push(format!(
+                                        "Реплей {info} отклонён: {reason}. Показана карта без реплея."
+                                    ));
+                                }
+                            }
+                        }
+                        Err(error) => self.notes.push(format!(
+                            "Не удалось прочитать реплей {}: {error}. Показана карта без реплея.",
+                            path.display()
+                        )),
+                    }
+                }
+                self.real_seek_ms = app.preview_session.state.time;
+                self.real_before_time = app.preview_session.state.time;
+                self.notes.push(format!(
+                    "Воспроизведение с {:.0} мс, скорость {:.2}, rate {:.2}; ожидание 0.9 с.",
+                    self.real_before_time,
+                    app.preview_session.audio_speed(),
+                    app.preview_session.replay_rate()
+                ));
+                self.stage = 202;
+                self.wait(0.9);
+            }
+            202 => {
+                if Instant::now() < self.deadline {
+                    return;
+                }
+                let time = app.preview_session.state.time;
+                assert!(
+                    time > self.real_before_time + 100.0,
+                    "часы сессии не пошли: {:.1} → {:.1}",
+                    self.real_before_time,
+                    time
+                );
+                self.notes.push(format!(
+                    "Часы: {:.0} → {:.0} мс (+{:.0}); режим {:?}; реплей привязан: {}.",
+                    self.real_before_time,
+                    time,
+                    time - self.real_before_time,
+                    app.preview_session.state.mode,
+                    self.real_replay_bound
+                ));
+                let expected = app.preview_session.audio_position_ms();
+                let loaded = app.preview_audio.is_loaded();
+                match (app.preview_audio.position_ms(), app.preview_audio.error()) {
+                    (Some(actual), error) => self.notes.push(format!(
+                        "Аудио: loaded={loaded}, позиция {actual:.0} мс, цель {expected:.0} мс, расхождение {:+.0} мс, скорость {:.2}; ошибка: {}.",
+                        actual - expected,
+                        app.preview_session.audio_speed(),
+                        error.unwrap_or("нет")
+                    )),
+                    (None, error) => self.notes.push(format!(
+                        "Аудио не воспроизводится (loaded={loaded}): {}. Цель {expected:.0} мс.",
+                        error.unwrap_or("файл не загружен (нет аудиоустройства или AudioFilename)")
+                    )),
+                }
+                app.preview_session.state.playing = false;
+                self.stage = 203;
+                // Даём фоновому декодеру картинки собрать фон карты (в debug-сборке
+                // большой JPEG декодируется заметно дольше одного кадра).
+                self.wait(2.5);
+            }
+            203 => {
+                if Instant::now() < self.deadline {
+                    return;
+                }
+                self.request(context, "real-preview");
+            }
+            204 => self.finish(context),
+            _ => {}
         }
     }
 
@@ -522,6 +812,13 @@ impl Capture {
                 }
                 assert_eq!(self.scale_index, 60);
                 assert!((app.settings.interface_scale - 1.0).abs() < f32::EPSILON);
+                assert!(
+                    (app.ui_scale.applied() - 1.0).abs() < f32::EPSILON
+                        && !app.ui_scale.is_pending(),
+                    "UI scale не сброшен на 100%: applied={}, pending={}",
+                    app.ui_scale.applied(),
+                    app.ui_scale.is_pending()
+                );
                 let final_geometry = panel_geometry(context);
                 let baseline = self.scale_baseline.as_ref().expect("scale baseline");
                 for (id, initial) in baseline {
@@ -751,6 +1048,89 @@ impl Capture {
         self.stage = 999;
         context.send_viewport_cmd(ViewportCommand::Close);
     }
+}
+
+const HISTORY_MAP: &str = "osu file format v14\n[General]\nAudioFilename: normal-hitnormal.wav\n[Difficulty]\nApproachRate:5\nCircleSize:4\n[HitObjects]\n256,192,1000,1,0\n";
+
+fn attach_history_preview(app: &mut SkinBuilderApp) {
+    let map = BeatmapDocument::parse(
+        HISTORY_MAP.as_bytes(),
+        PathBuf::from("album").join("history-fixture.osu"),
+    )
+    .expect("тестовая карта для history");
+    let md5 = map.md5.clone();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("artifacts/visual-fixtures/large");
+    app.preview_session.set_map_set(BeatmapSetDocument {
+        root,
+        maps: vec![map],
+    });
+    let replay = ReplayTrack {
+        metadata: ReplayMetadata {
+            game_mode: 0,
+            beatmap_md5: md5,
+            player_name: "History Fixture".into(),
+            mods: 0,
+            ..Default::default()
+        },
+        frames: vec![
+            ReplayFrame {
+                time: 0.0,
+                position: [320.0, 240.0],
+                keys: 0,
+            },
+            ReplayFrame {
+                time: 5000.0,
+                position: [320.0, 240.0],
+                keys: 0,
+            },
+        ],
+        rng_seed: None,
+    };
+    app.preview_session
+        .set_replay(replay)
+        .expect("совместимый реплей для history");
+    app.preview_session.set_mode(PreviewMode::Replay);
+    app.preview_session.seek(750.0);
+    app.preview_session.state.playing = false;
+    app.preview_tab = PreviewTab::Gameplay;
+    app.settings.preview.circle_size = 5.5;
+    app.settings.preview.background_dim = 0.35;
+    app.settings.reduced_motion = true;
+    app.project.preview = app.settings.preview.clone();
+}
+
+fn preserved_preview(app: &SkinBuilderApp) -> PreservedPreview {
+    (
+        app.preview_session.state.mode,
+        app.preview_session.state.time,
+        app.preview_session.state.playing,
+        app.preview_session
+            .current_map()
+            .map(|map| map.md5.clone())
+            .unwrap_or_default(),
+        app.preview_session
+            .replay
+            .as_ref()
+            .map(|replay| replay.metadata.player_name.clone())
+            .unwrap_or_default(),
+        app.settings.interface_scale,
+        app.settings.preview.circle_size,
+        app.settings.reduced_motion,
+    )
+}
+
+/// Отправляет настоящее событие нажатия клавиши в egui; `handle_shortcuts`
+/// потребит его в этом же кадре.
+fn push_ctrl_key(context: &egui::Context, key: egui::Key, modifiers: egui::Modifiers) {
+    context.input_mut(|input| {
+        input.events.push(egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        });
+    });
 }
 
 const RESPONSIVE_SIZES: [(f32, f32); 4] = [

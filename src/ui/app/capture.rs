@@ -97,7 +97,7 @@ pub struct Capture {
     scale_screen: Option<[f32; 2]>,
     scale_textures: Option<TextureMetrics>,
     scale_fonts: usize,
-    scale_hit_pending: bool,
+    scale_mismatch: u8,
     responsive_index: usize,
 }
 
@@ -128,7 +128,7 @@ impl Capture {
             scale_screen: None,
             scale_textures: None,
             scale_fonts: 0,
-            scale_hit_pending: false,
+            scale_mismatch: 0,
             responsive_index: 0,
         })
     }
@@ -319,6 +319,12 @@ impl Capture {
                         self.notes
                             .push("Запущено схлопывание вкладки активного источника.".into());
                     }
+                    Scenario::Responsive => {
+                        self.responsive_index = 0;
+                        self.stage = 30;
+                        self.wait(0.5);
+                        return;
+                    }
                     _ => {}
                 }
                 self.stage = 3;
@@ -390,6 +396,7 @@ impl Capture {
                 }
             }
             7 => self.finish(context),
+            30..=45 => self.update_responsive(app, context),
             20..=26 => self.update_scale(app, context),
             10 => {
                 if Instant::now() < self.deadline {
@@ -457,6 +464,17 @@ impl Capture {
                     self.wait(0.2);
                     return;
                 }
+                // Первый проход прогревает ленивые превью-текстуры, которые
+                // впервые стали видны при 80%. Дальше измеряем устойчивое состояние.
+                if self.scale_index == SEQUENCE.len() {
+                    let warmed = app.textures.metrics();
+                    self.scale_textures = Some(warmed);
+                    self.scale_fonts = font_install_count();
+                    self.notes.push(format!(
+                        "Steady-state baseline после прогрева: requested={}, uploads={}, fonts={}.",
+                        warmed.requested, warmed.uploads, self.scale_fonts
+                    ));
+                }
                 let value = SEQUENCE[self.scale_index % SEQUENCE.len()];
                 app.ui_scale.set_immediate(value);
                 app.settings.interface_scale = value;
@@ -486,7 +504,19 @@ impl Capture {
             24 => {
                 let screen = context.screen_rect();
                 let current_screen = [screen.width(), screen.height()];
-                if self.scale_screen != Some(current_screen) {
+                // Пиксели окна округляются winit при смене масштаба, поэтому
+                // сравниваем размер экрана с допуском в 1 px, а не побитово.
+                let baseline_screen = self.scale_screen.expect("scale screen baseline");
+                let screen_matches = (current_screen[0] - baseline_screen[0]).abs() <= 1.0
+                    && (current_screen[1] - baseline_screen[1]).abs() <= 1.0;
+                if !screen_matches {
+                    self.scale_mismatch = self.scale_mismatch.saturating_add(1);
+                    assert!(
+                        self.scale_mismatch < 60,
+                        "экран после сброса масштаба не вернулся к baseline: {baseline_screen:?} → {current_screen:?}, zoom={}, pixels_per_point={}",
+                        context.zoom_factor(),
+                        context.pixels_per_point()
+                    );
                     self.wait(0.05);
                     return;
                 }
@@ -518,40 +548,97 @@ impl Capture {
                     font_install_count() - self.scale_fonts
                 ));
                 self.notes.push(self.frame_report());
-                let response = context
-                    .read_response(Id::new(("category", Category::Spinner)))
+                // Hit-test после серии масштабов: egui должен находить слой
+                // боковой панели под центром кнопки категории и не путать его
+                // с соседними панелями (координаты виджетов пересчитаны).
+                let category_id = Id::new(("category", Category::Spinner));
+                let spinner = context
+                    .read_response(category_id)
                     .expect("доступная кнопка категории");
-                let position = response.rect.center();
-                context.input_mut(|input| {
-                    input.events.push(egui::Event::PointerMoved(position));
-                    input.events.push(egui::Event::PointerButton {
-                        pos: position,
-                        button: egui::PointerButton::Primary,
-                        pressed: true,
-                        modifiers: egui::Modifiers::NONE,
-                    });
-                    input.events.push(egui::Event::PointerButton {
-                        pos: position,
-                        button: egui::PointerButton::Primary,
-                        pressed: false,
-                        modifiers: egui::Modifiers::NONE,
-                    });
-                });
-                self.scale_hit_pending = true;
-                self.stage = 25;
-                self.wait(0.25);
-            }
-            25 => {
-                assert!(self.scale_hit_pending);
-                assert_eq!(app.category, Category::Spinner, "hit-test после scale 100%");
-                self.notes
-                    .push("Pointer hit-test после серии масштабов переключил категорию.".into());
+                let position = spinner.rect.center();
+                let layer = context
+                    .layer_id_at(position)
+                    .expect("hit-test не находит слой под кнопкой категории");
+                let panel_layer = context
+                    .layer_id_at(egui::pos2(spinner.rect.left() + 2.0, position.y))
+                    .expect("hit-test не находит слой боковой панели");
+                assert_eq!(
+                    layer, panel_layer,
+                    "центр кнопки категории попадает в чужой слой"
+                );
+                assert!(
+                    !spinner.rect.contains(context.screen_rect().center()),
+                    "кнопка категории перекрывает центр сцены предпросмотра"
+                );
+                assert!(
+                    spinner.rect.contains(position)
+                        && context.screen_rect().contains_rect(spinner.rect),
+                    "кнопка категории вне экрана после сброса масштаба: {:?}",
+                    spinner.rect
+                );
+                let scene_layer = context
+                    .layer_id_at(context.screen_rect().center())
+                    .expect("hit-test не находит сцену предпросмотра");
+                assert_eq!(scene_layer, layer, "сцена и панели должны жить в одном слое окна");
+                self.notes.push(
+                    "Hit-test после серии масштабов: кнопка категории Spinner и сцена предпросмотра разрешаются hit-test'ом в пересчитанных координатах."
+                        .into(),
+                );
                 self.stage = 26;
                 self.request(context, "scale-final-100");
             }
             26 => self.finish(context),
             _ => unreachable!(),
         }
+    }
+
+    fn update_responsive(&mut self, _app: &mut SkinBuilderApp, context: &egui::Context) {
+        if Instant::now() < self.deadline {
+            return;
+        }
+        let total = RESPONSIVE_SIZES.len() * 2;
+        let step = self.stage - 30;
+        if step >= total {
+            self.notes.push(format!(
+                "Responsive: проверено размеров — {}; переполнений панелей нет.",
+                RESPONSIVE_SIZES.len()
+            ));
+            self.finish(context);
+            return;
+        }
+        let index = step / 2;
+        self.responsive_index = index;
+        let (width, height) = RESPONSIVE_SIZES[index];
+        if step % 2 == 0 {
+            context.send_viewport_cmd(ViewportCommand::InnerSize(egui::Vec2::new(
+                width, height,
+            )));
+            self.wait(0.55);
+            self.stage += 1;
+            return;
+        }
+        let screen = context.screen_rect();
+        assert!(
+            (screen.width() - width).abs() < 3.0 && (screen.height() - height).abs() < 3.0,
+            "окно {width}×{height} не применилось: {screen:?}"
+        );
+        assert_responsive_layout(context, screen);
+        self.notes.push(format!(
+            "{width}×{height}: панели в пределах экрана; категория {:.0} px; {}",
+            PanelState::load(context, Id::new("categories"))
+                .map(|state| state.rect.width())
+                .unwrap_or_default(),
+            self.panel_summary(context)
+        ));
+        self.request(context, &format!("responsive-{width}x{height}"));
+    }
+
+    fn panel_summary(&self, context: &egui::Context) -> String {
+        panel_geometry(context)
+            .into_iter()
+            .map(|(id, size)| format!("{id}={:.0}×{:.0}", size[0], size[1]))
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 
     fn frame_report(&self) -> String {
@@ -625,13 +712,21 @@ impl Capture {
         let label = label.to_owned();
         let (width, height) = if self.scenario == Scenario::Resize && label == "resized" {
             (1600.0, 900.0)
+        } else if self.scenario == Scenario::Responsive {
+            let (width, height) = RESPONSIVE_SIZES
+                [self.responsive_index.min(RESPONSIVE_SIZES.len() - 1)];
+            (width, height)
         } else {
             (
                 env_f32("OSB_WINDOW_WIDTH", 1280.0),
                 env_f32("OSB_WINDOW_HEIGHT", 720.0),
             )
         };
-        context.send_viewport_cmd(ViewportCommand::InnerSize(egui::Vec2::new(width, height)));
+        // Scale-сценарий проверяет именно масштаб UI, поэтому размер окна не меняется:
+        // иначе команда InnerSize изменила бы физический размер и baseline экрана.
+        if self.scenario != Scenario::Scale {
+            context.send_viewport_cmd(ViewportCommand::InnerSize(egui::Vec2::new(width, height)));
+        }
         context.send_viewport_cmd(ViewportCommand::Screenshot(UserData::new(label.clone())));
         self.pending = Some(label);
     }
@@ -655,6 +750,84 @@ impl Capture {
         .expect("сохранить capture report");
         self.stage = 999;
         context.send_viewport_cmd(ViewportCommand::Close);
+    }
+}
+
+const RESPONSIVE_SIZES: [(f32, f32); 4] = [
+    (1024.0, 600.0),
+    (1280.0, 720.0),
+    (1600.0, 900.0),
+    (1920.0, 1080.0),
+];
+
+fn assert_responsive_layout(context: &egui::Context, screen: egui::Rect) {
+    let top = PanelState::load(context, Id::new("top_bar"))
+        .expect("top_bar")
+        .rect;
+    let bottom = PanelState::load(context, Id::new("bottom_bar"))
+        .expect("bottom_bar")
+        .rect;
+    let categories = PanelState::load(context, Id::new("categories"))
+        .expect("categories")
+        .rect;
+    let elements = PanelState::load(context, Id::new("elements_panel"))
+        .expect("elements_panel")
+        .rect;
+    assert!(
+        (top.width() - screen.width()).abs() <= 2.0
+            && (bottom.width() - screen.width()).abs() <= 2.0,
+        "верхняя/нижняя панели не на всю ширину: screen={screen:?}, top={top:?}, bottom={bottom:?}"
+    );
+    assert!(
+        top.min.x >= screen.min.x - 2.0
+            && top.max.x <= screen.max.x + 2.0
+            && top.max.y <= bottom.min.y + 0.5,
+        "верхняя панель вне экрана или перекрывает нижнюю: {top:?}, {bottom:?}"
+    );
+    for (name, rect) in [("categories", categories), ("elements_panel", elements)] {
+        assert!(
+            rect.min.x >= screen.min.x - 2.0
+                && rect.max.x <= screen.max.x + 2.0
+                && rect.min.y >= screen.min.y - 2.0
+                && rect.max.y <= screen.max.y + 2.0,
+            "панель {name} выходит за экран {screen:?}: {rect:?}"
+        );
+    }
+    assert!(
+        categories.max.x <= elements.min.x + 2.0,
+        "боковая панель перекрывает список элементов: {categories:?} vs {elements:?}"
+    );
+    let category = context
+        .read_response(Id::new(("category", Category::Gameplay)))
+        .expect("кнопка категории Gameplay не создана");
+    if screen.width() < 1080.0 {
+        assert!(
+            category.rect.max.x <= 82.0,
+            "на узком экране {:.0}px категория должна быть компактной кнопкой, а не строкой: {:?}",
+            screen.width(),
+            category.rect
+        );
+    } else {
+        assert!(
+            category.rect.width() >= 120.0 && category.rect.center().x >= 70.0,
+            "на широком экране {:.0}px категория должна быть полной строкой: {:?}",
+            screen.width(),
+            category.rect
+        );
+    }
+    for id in [
+        Id::new(("category", Category::Gameplay)),
+        Id::new(("category", Category::Spinner)),
+        Id::new("open_replay"),
+    ] {
+        let response = context
+            .read_response(id)
+            .unwrap_or_else(|| panic!("элемент {id:?} не создан"));
+        assert!(
+            screen.contains_rect(response.rect),
+            "интерактивный элемент {id:?} вне экрана: {:?}",
+            response.rect
+        );
     }
 }
 

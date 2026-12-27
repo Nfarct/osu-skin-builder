@@ -52,11 +52,11 @@ impl PlaybackState {
         };
     }
 
-    pub fn advance(&mut self, elapsed_seconds: f64, duration: f64) {
-        if !self.playing || !elapsed_seconds.is_finite() {
+    pub fn advance(&mut self, elapsed_ms: f64, duration: f64) {
+        if !self.playing || !elapsed_ms.is_finite() {
             return;
         }
-        let next = self.time + elapsed_seconds.max(0.0) * self.speed.clamp(0.1, 4.0);
+        let next = self.time + elapsed_ms.max(0.0) * self.speed.clamp(0.1, 4.0);
         if duration > 0.0 && next >= duration {
             self.time = duration;
             self.playing = false;
@@ -70,6 +70,7 @@ impl PlaybackState {
 pub struct EvaluatedObject<'a> {
     pub object: &'a HitObject,
     pub position: [f32; 2],
+    pub stack_offset: [f32; 2],
     pub alpha: f32,
     pub approach_scale: Option<f32>,
     pub slider_progress: Option<f64>,
@@ -204,7 +205,8 @@ pub fn evaluate_scene_with_manual<'a>(
             let fade = ((age + preempt) / fade_in).clamp(0.0, 1.0) as f32;
             let after = ((map_time - object.end_time) / 180.0).clamp(0.0, 1.0) as f32;
             let alpha = fade * (1.0 - after);
-            let (position, slider_progress) = match &object.kind {
+            let stack_offset = object.stack_offset(map.difficulty.circle_size);
+            let (base_pos, slider_progress) = match &object.kind {
                 HitObjectKind::Circle => (object.position, None),
                 HitObjectKind::Slider(slider) => (
                     slider.position_at(object.start_time, map_time),
@@ -212,11 +214,13 @@ pub fn evaluate_scene_with_manual<'a>(
                 ),
                 HitObjectKind::Spinner => ([256.0, 192.0], None),
             };
+            let position = [base_pos[0] + stack_offset[0], base_pos[1] + stack_offset[1]];
             let approach_scale =
                 (age < 0.0).then(|| 1.0 + 3.0 * (-age / preempt).clamp(0.0, 1.0) as f32);
             EvaluatedObject {
                 object,
                 position,
+                stack_offset,
                 alpha,
                 approach_scale,
                 slider_progress,

@@ -37,6 +37,7 @@ pub struct BeatmapDifficulty {
     pub hp_drain_rate: f32,
     pub slider_multiplier: f32,
     pub slider_tick_rate: f32,
+    pub stack_leniency: f32,
 }
 
 impl Default for BeatmapDifficulty {
@@ -48,6 +49,7 @@ impl Default for BeatmapDifficulty {
             hp_drain_rate: 5.0,
             slider_multiplier: 1.4,
             slider_tick_rate: 1.0,
+            stack_leniency: 0.7,
         }
     }
 }
@@ -70,10 +72,20 @@ pub struct HitObject {
     pub start_time: f64,
     pub end_time: f64,
     pub position: [f32; 2],
+    pub stack_height: i32,
     pub combo_number: u32,
     pub combo_colour: usize,
     pub new_combo: bool,
     pub kind: HitObjectKind,
+}
+
+impl HitObject {
+    /// Смещение позиции объекта при stacking (в пикселях playfield osu!standard).
+    pub fn stack_offset(&self, circle_size: f32) -> [f32; 2] {
+        let radius = 54.4 - 4.48 * circle_size.clamp(0.0, 10.0);
+        let shift = -(self.stack_height as f32) * radius * 0.1;
+        [shift, shift]
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -177,11 +189,31 @@ impl BeatmapDocument {
                     parse_difficulty(line, &mut document.difficulty, &mut approach_rate)
                 }
                 "events" => parse_event(line, &mut document),
-                "timingpoints" => {
-                    parse_timing_point(line).map(|point| document.timing_points.push(point))
-                }
+                "timingpoints" => match parse_timing_point(line) {
+                    Ok(point) => {
+                        document.timing_points.push(point);
+                        Ok(())
+                    }
+                    Err(message) => {
+                        document
+                            .warnings
+                            .push(format!("TimingPoints строка {line_number}: {message}"));
+                        Ok(())
+                    }
+                },
                 "colours" => parse_colour(line, &mut document),
-                "hitobjects" => parse_hit_object(line).map(|object| raw_objects.push(object)),
+                "hitobjects" => match parse_hit_object(line) {
+                    Ok(object) => {
+                        raw_objects.push(object);
+                        Ok(())
+                    }
+                    Err(message) => {
+                        document
+                            .warnings
+                            .push(format!("HitObjects строка {line_number}: {message}"));
+                        Ok(())
+                    }
+                },
                 _ => Ok(()),
             };
             if let Err(message) = result {
@@ -236,12 +268,18 @@ impl BeatmapDocument {
                 start_time: raw.start_time,
                 end_time,
                 position: raw.position,
+                stack_height: 0,
                 combo_number,
                 combo_colour,
                 new_combo: raw.new_combo,
                 kind: raw.kind,
             });
         }
+        apply_stacking(
+            &mut document.hit_objects,
+            document.difficulty.approach_rate,
+            document.difficulty.stack_leniency,
+        );
         Ok(document)
     }
 
@@ -339,6 +377,7 @@ fn parse_general(line: &str, document: &mut BeatmapDocument, mode: &mut u8) -> R
     match key.to_ascii_lowercase().as_str() {
         "audiofilename" => document.audio_file = Some(PathBuf::from(value)),
         "mode" => *mode = integer(value)?,
+        "stackleniency" => document.difficulty.stack_leniency = number(value)?,
         _ => {}
     }
     Ok(())
@@ -494,5 +533,54 @@ mod tests {
     fn md5_is_for_the_exact_osu_bytes() {
         let map = BeatmapDocument::parse(MAP.as_bytes(), PathBuf::from("fixture.osu")).unwrap();
         assert_eq!(map.md5, format!("{:x}", md5::compute(MAP.as_bytes())));
+    }
+
+    #[test]
+    fn invalid_hit_object_or_timing_point_records_warning_without_failing() {
+        let broken = format!("{MAP}bad_object_line\n");
+        let map = BeatmapDocument::parse(broken.as_bytes(), PathBuf::from("broken.osu")).unwrap();
+        assert_eq!(map.hit_objects.len(), 3);
+        assert_eq!(map.warnings.len(), 1);
+    }
+
+    #[test]
+    fn stacking_offsets_close_overlapping_circles() {
+        let stacked = "osu file format v14\n[General]\nMode: 0\nStackLeniency: 0.7\n[Difficulty]\nCircleSize: 4\nApproachRate: 9\n[HitObjects]\n256,192,1000,1,0\n256,192,1150,1,0\n";
+        let map = BeatmapDocument::parse(stacked.as_bytes(), PathBuf::from("stack.osu")).unwrap();
+        assert_eq!(map.hit_objects[0].stack_height, 1);
+        assert_eq!(map.hit_objects[1].stack_height, 0);
+        let offset = map.hit_objects[0].stack_offset(4.0);
+        assert!(offset[0] < 0.0 && offset[1] < 0.0);
+    }
+}
+
+fn apply_stacking(objects: &mut [HitObject], approach_rate: f32, stack_leniency: f32) {
+    const STACK_DISTANCE_SQ: f32 = 3.0 * 3.0;
+    let preempt = super::approach_preempt(approach_rate);
+    let threshold = preempt * f64::from(stack_leniency.clamp(0.0, 1.0));
+    if objects.len() < 2 || threshold <= 0.0 {
+        return;
+    }
+    for i in (1..objects.len()).rev() {
+        if objects[i].stack_height != 0 || matches!(objects[i].kind, HitObjectKind::Spinner) {
+            continue;
+        }
+        let mut n = i;
+        for j in (0..i).rev() {
+            if matches!(objects[j].kind, HitObjectKind::Spinner) {
+                continue;
+            }
+            if objects[n].start_time - objects[j].end_time > threshold {
+                break;
+            }
+            let pos_n = objects[n].position;
+            let pos_j = objects[j].position;
+            let dx = pos_n[0] - pos_j[0];
+            let dy = pos_n[1] - pos_j[1];
+            if dx * dx + dy * dy < STACK_DISTANCE_SQ {
+                objects[j].stack_height = objects[n].stack_height + 1;
+                n = j;
+            }
+        }
     }
 }

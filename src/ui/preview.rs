@@ -468,17 +468,29 @@ impl Renderer<'_> {
                     )
                 },
             );
+            let shadow_color = Color32::from_black_alpha((evaluated.alpha * 165.0) as u8);
+            let start_pt = points[0];
+            let end_pt = points[points.len() - 1];
+            for pt in [start_pt, end_pt] {
+                self.painter
+                    .circle_filled(pt, self.length(radius * 0.99), shadow_color);
+            }
             self.painter.add(Shape::line(
                 points.clone(),
-                Stroke::new(
-                    self.length(radius * 1.98),
-                    Color32::from_black_alpha((evaluated.alpha * 165.0) as u8),
-                ),
+                Stroke::new(self.length(radius * 1.98), shadow_color),
             ));
+            for pt in [start_pt, end_pt] {
+                self.painter
+                    .circle_filled(pt, self.length(radius * 0.94), border);
+            }
             self.painter.add(Shape::line(
                 points.clone(),
                 Stroke::new(self.length(radius * 1.88), border),
             ));
+            for pt in [start_pt, end_pt] {
+                self.painter
+                    .circle_filled(pt, self.length(radius * 0.81), track);
+            }
             self.painter.add(Shape::line(
                 points,
                 Stroke::new(self.length(radius * 1.62), track),

@@ -2,6 +2,7 @@ mod beatmap;
 mod curve;
 mod library;
 mod replay;
+mod songs_index;
 
 pub use beatmap::{
     BeatmapDifficulty, BeatmapDocument, BeatmapError, BeatmapMetadata, HitObject, HitObjectKind,
@@ -14,6 +15,9 @@ pub use library::{
     save_replay_prefs, scan_replay_library,
 };
 pub use replay::{CursorSample, ReplayError, ReplayFrame, ReplayMetadata, ReplayTrack};
+pub use songs_index::{
+    SongsIndex, build_songs_index, load_songs_index, save_songs_index,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreviewMode {

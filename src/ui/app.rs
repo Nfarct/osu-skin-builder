@@ -2,7 +2,7 @@
 mod capture;
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, Sender},
     thread,
 };
@@ -15,7 +15,11 @@ use osu_skin_builder::core::{
     exporter::{ExportReport, export_skin, validate_export},
     importer::import_path,
     model::{AssetKind, BackgroundMode, Category, PreviewTab, Project},
-    preview_engine::{ReplayLibraryPrefs, load_replay_prefs, save_replay_prefs},
+    preview_engine::{
+        ReplayLibraryEntry, ReplayLibraryPrefs, ReplayTrack, SongsIndex, build_songs_index,
+        load_replay_prefs, load_songs_index, replay_compatibility, save_replay_prefs,
+        save_songs_index,
+    },
     project::{load_project, save_project},
     registry::{self, KnownElement},
 };
@@ -63,6 +67,10 @@ pub struct SkinBuilderApp {
     replay_library_prefs_path: PathBuf,
     renaming_replay: Option<(String, String)>,
     relocating_replay: Option<(String, PathBuf)>,
+    replay_import_request: u64,
+    songs_index: Option<SongsIndex>,
+    songs_index_cache_path: PathBuf,
+    songs_index_request: u64,
     history_undo: Vec<HistoryEntry>,
     history_redo: Vec<HistoryEntry>,
     settings: UiSettings,
@@ -216,6 +224,8 @@ struct ReplayRow {
     available: bool,
     favorite: bool,
     matching: bool,
+    /// Карта с тем же MD5, найденная в фоновом индексе `osu! Songs`.
+    songs_map: Option<PathBuf>,
 }
 
 enum ReplayLibraryAction {
@@ -226,6 +236,8 @@ enum ReplayLibraryAction {
     CancelRename,
     Remove(String),
     Relocate(String),
+    BuildSongsIndex,
+    OpenSongsMap(PathBuf),
 }
 
 fn replay_row(
@@ -280,6 +292,18 @@ fn replay_row(
         }
         if row.available && ui.button("Привязать").clicked() {
             *action = Some(ReplayLibraryAction::Bind(row.path.clone(), !row.matching));
+        }
+        if !row.matching
+            && let Some(map) = &row.songs_map
+            && ui
+                .button("Карта из Songs")
+                .on_hover_text(format!(
+                    "Открыть найденную по MD5 карту: {}",
+                    map.display()
+                ))
+                .clicked()
+        {
+            *action = Some(ReplayLibraryAction::OpenSongsMap(map.clone()));
         }
         if !row.available
             && ui
@@ -344,11 +368,24 @@ enum Message {
         bool,
         Result<osu_skin_builder::core::preview_engine::ReplayTrack, String>,
     ),
+    ReplaysImported(
+        u64,
+        Vec<(
+            PathBuf,
+            Result<osu_skin_builder::core::preview_engine::ReplayTrack, String>,
+        )>,
+    ),
+    SongsIndexBuilt(u64, SongsIndex),
 }
 
 impl SkinBuilderApp {
     pub fn new() -> Self {
         let (sender, receiver) = mpsc::channel();
+        let cache_dir = UiSettings::path()
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new(""))
+            .join("cache");
+        let songs_index_cache_path = cache_dir.join("songs-index.json");
         let mut app = Self {
             project: Project::default(),
             category: Category::Gameplay,
@@ -369,24 +406,18 @@ impl SkinBuilderApp {
             include_credits: true,
             ui_scale: UiScale::new(1.0),
             playback: Playback::default(),
-            preview_session: PreviewSession::new({
-                let cache = UiSettings::path()
-                    .parent()
-                    .unwrap_or_else(|| std::path::Path::new(""))
-                    .join("cache");
-                cache
-            }),
+            preview_session: PreviewSession::new(cache_dir.clone()),
             preview_audio: PreviewAudio::default(),
             replay_library_open: false,
             replay_library_query: String::new(),
             replay_library_prefs: ReplayLibraryPrefs::default(),
-            replay_library_prefs_path: UiSettings::path()
-                .parent()
-                .unwrap_or_else(|| std::path::Path::new(""))
-                .join("cache")
-                .join("replay-library.json"),
+            replay_library_prefs_path: cache_dir.join("replay-library.json"),
             renaming_replay: None,
             relocating_replay: None,
+            replay_import_request: 0,
+            songs_index: load_songs_index(&songs_index_cache_path),
+            songs_index_cache_path,
+            songs_index_request: 0,
             history_undo: Vec::new(),
             history_redo: Vec::new(),
             settings: UiSettings::default(),
@@ -603,6 +634,103 @@ impl SkinBuilderApp {
                             self.show_error("Не удалось открыть реплей", error, context);
                         }
                     }
+                }
+                Message::ReplaysImported(request, loaded) => {
+                    if request != self.replay_import_request {
+                        continue;
+                    }
+                    let mut tracks = Vec::new();
+                    let mut errors = Vec::new();
+                    for (path, result) in loaded {
+                        match result {
+                            Ok(replay) => {
+                                self.add_replay_to_library(&path, &replay);
+                                tracks.push(replay);
+                            }
+                            Err(error) => errors.push(format!("{}: {error}", path.display())),
+                        }
+                    }
+                    if !errors.is_empty() {
+                        self.push_dialog(
+                            "Не все реплеи прочитаны",
+                            errors.join("\n"),
+                            Severity::Warning,
+                            context,
+                        );
+                    }
+                    if tracks.is_empty() {
+                        self.status = "Реплеи не импортированы.".into();
+                        continue;
+                    }
+                    let imported = tracks.len();
+                    if imported == 1 {
+                        // Одиночный выбор сохраняет прежнее поведение: сразу
+                        // привязываем реплей или показываем конкретную причину отказа.
+                        match self.preview_session.set_replay(tracks.remove(0)) {
+                            Ok(()) => {
+                                self.status =
+                                    "Реплей импортирован в библиотеку и привязан по MD5 карты."
+                                        .into();
+                            }
+                            Err(reason) => {
+                                self.status = format!(
+                                    "Реплей добавлен в библиотеку; привязка не выполнена (записей: {imported})."
+                                );
+                                self.show_error("Реплей не подходит к карте", reason, context);
+                            }
+                        }
+                        continue;
+                    }
+                    let map = self.preview_session.current_map().cloned();
+                    let compatible = map.as_ref().and_then(|map| {
+                        tracks
+                            .iter()
+                            .position(|replay| replay_compatibility(map, replay).is_compatible())
+                    });
+                    self.replay_library_open = true;
+                    if let Some(index) = compatible {
+                        let replay = tracks.remove(index);
+                        let player = replay.metadata.player_name.clone();
+                        match self.preview_session.set_replay(replay) {
+                            Ok(()) => {
+                                self.status = format!(
+                                    "В библиотеку добавлено реплеев: {imported}; привязан совместимый реплей игрока {player}."
+                                );
+                            }
+                            Err(reason) => {
+                                self.show_error("Реплей не подходит к карте", reason, context);
+                            }
+                        }
+                    } else {
+                        self.status = format!(
+                            "В библиотеку добавлено реплеев: {imported}; совместимых с текущей картой нет."
+                        );
+                    }
+                    self.push_toast(
+                        context,
+                        Severity::Info,
+                        "Реплеи добавлены в библиотеку",
+                        format!("Файлов: {imported}"),
+                    );
+                }
+                Message::SongsIndexBuilt(request, index) => {
+                    if request != self.songs_index_request {
+                        continue;
+                    }
+                    self.status = format!(
+                        "Индекс osu! Songs: {} карт (просмотрено .osu: {}).",
+                        index.len(),
+                        index.scanned
+                    );
+                    if !index.errors.is_empty() {
+                        self.push_toast(
+                            context,
+                            Severity::Warning,
+                            "Индекс osu! Songs собран с замечаниями",
+                            format!("Карт: {} · замечаний: {}", index.len(), index.errors.len()),
+                        );
+                    }
+                    self.songs_index = Some(index);
                 }
             }
             context.request_repaint();
@@ -2896,7 +3024,9 @@ impl SkinBuilderApp {
                                         .color(theme::TEXT_TERTIARY),
                                 );
                             }
-                            if self.preview_session.replay_library.directory.is_some() {
+                            if self.preview_session.replay_library.directory.is_some()
+                                || !self.preview_session.replay_library.entries.is_empty()
+                            {
                                 let count = self.preview_session.replay_library.entries.len();
                                 if widgets::button(
                                     ui,
@@ -3292,27 +3422,108 @@ impl SkinBuilderApp {
             .add_filter("osu! beatmap", &["osu", "osz"])
             .pick_file()
         {
-            self.preview_session.map_request = self.preview_session.map_request.wrapping_add(1);
-            let request = self.preview_session.map_request;
-            let cache = self.preview_session.cache_root.clone();
-            let sender = self.sender.clone();
-            self.busy = Some("Анализ карты…");
-            thread::spawn(move || {
-                let result =
-                    osu_skin_builder::core::preview_engine::import_beatmap_source(&path, &cache)
-                        .map_err(|error| error.to_string());
-                let _ = sender.send(Message::MapLoaded(request, result));
-            });
+            self.spawn_map(path);
         }
     }
 
+    /// Открывает карту или набор .osz в фоне (без файлового I/O в UI-потоке).
+    fn spawn_map(&mut self, path: PathBuf) {
+        self.preview_session.map_request = self.preview_session.map_request.wrapping_add(1);
+        let request = self.preview_session.map_request;
+        let cache = self.preview_session.cache_root.clone();
+        let sender = self.sender.clone();
+        self.busy = Some("Анализ карты…");
+        thread::spawn(move || {
+            let result =
+                osu_skin_builder::core::preview_engine::import_beatmap_source(&path, &cache)
+                    .map_err(|error| error.to_string());
+            let _ = sender.send(Message::MapLoaded(request, result));
+        });
+    }
+
     fn choose_replay(&mut self) {
-        if let Some(path) = rfd::FileDialog::new()
-            .set_title("Открыть реплей osu!stable")
+        let Some(paths) = rfd::FileDialog::new()
+            .set_title("Открыть реплей osu!stable (можно выбрать несколько)")
             .add_filter("osu! replay", &["osr"])
-            .pick_file()
+            .pick_files()
+        else {
+            return;
+        };
+        match paths.len() {
+            0 => {}
+            1 => {
+                if let Some(path) = paths.into_iter().next() {
+                    self.spawn_replay(path, false);
+                }
+            }
+            _ => self.import_selected_replays(paths),
+        }
+    }
+
+    /// Импортирует несколько выбранных .osr в библиотеку и привязывает первый
+    /// совместимый с текущей картой реплей. Файлы читаются в фоновом потоке.
+    fn import_selected_replays(&mut self, paths: Vec<PathBuf>) {
+        self.replay_import_request = self.replay_import_request.wrapping_add(1);
+        let request = self.replay_import_request;
+        let sender = self.sender.clone();
+        self.busy = Some("Импорт реплеев в библиотеку…");
+        thread::spawn(move || {
+            let loaded = paths
+                .into_iter()
+                .map(|path| {
+                    let result = osu_skin_builder::core::preview_engine::ReplayTrack::load(&path)
+                        .map_err(|error| error.to_string());
+                    (path, result)
+                })
+                .collect();
+            let _ = sender.send(Message::ReplaysImported(request, loaded));
+        });
+    }
+
+    fn add_replay_to_library(&mut self, path: &Path, replay: &ReplayTrack) -> ReplayLibraryEntry {
+        let mut entry = ReplayLibraryEntry::from_track(path, replay);
+        let id = entry.id.clone();
+        // Явно выбранный файл снова показывается, даже если запись скрывали.
+        self.replay_library_prefs.hidden.remove(&id);
+        if let Some(name) = self.replay_library_prefs.custom_names.get(&id).cloned() {
+            entry.display_name = name;
+        }
+        entry.favorite = self.replay_library_prefs.favorites.contains(&id);
+        if let Some(existing) = self
+            .preview_session
+            .replay_library
+            .entries
+            .iter_mut()
+            .find(|existing| existing.id == id)
         {
-            self.spawn_replay(path, false);
+            *existing = entry.clone();
+        } else {
+            self.preview_session.replay_library.entries.push(entry.clone());
+        }
+        self.save_replay_prefs_now();
+        entry
+    }
+
+    fn choose_songs_index(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .set_title("Папка osu! Songs для фонового индекса")
+            .pick_folder()
+        {
+            self.songs_index_request = self.songs_index_request.wrapping_add(1);
+            let request = self.songs_index_request;
+            let sender = self.sender.clone();
+            let cache_path = self.songs_index_cache_path.clone();
+            self.busy = Some("Индексация osu! Songs…");
+            thread::spawn(move || {
+                let mut index = build_songs_index(&path);
+                if let Err(error) = save_songs_index(&cache_path, &index) {
+                    index.errors.push(format!(
+                        "Не удалось сохранить кэш индекса {}: {error}",
+                        cache_path.display()
+                    ));
+                }
+                let _ = sender.send(Message::SongsIndexBuilt(request, index));
+            });
         }
     }
 
@@ -3387,24 +3598,29 @@ impl SkinBuilderApp {
             .preview_session
             .current_map()
             .map(|map| map.md5.to_lowercase());
-        let rows: Vec<ReplayRow> = self
-            .preview_session
-            .replay_library
-            .search(&self.replay_library_query)
-            .into_iter()
-            .map(|entry| ReplayRow {
-                id: entry.id.clone(),
-                display_name: entry.display_name.clone(),
-                player_name: entry.player_name.clone(),
-                path: entry.path.clone(),
-                available: entry.available,
-                favorite: entry.favorite,
-                matching: entry.game_mode == 0
-                    && map_md5
-                        .as_ref()
-                        .is_some_and(|md5| entry.beatmap_md5.eq_ignore_ascii_case(md5)),
-            })
-            .collect();
+        let rows: Vec<ReplayRow> = {
+            let songs_index = self.songs_index.as_ref();
+            self.preview_session
+                .replay_library
+                .search(&self.replay_library_query)
+                .into_iter()
+                .map(|entry| ReplayRow {
+                    id: entry.id.clone(),
+                    display_name: entry.display_name.clone(),
+                    player_name: entry.player_name.clone(),
+                    path: entry.path.clone(),
+                    available: entry.available,
+                    favorite: entry.favorite,
+                    matching: entry.game_mode == 0
+                        && map_md5
+                            .as_ref()
+                            .is_some_and(|md5| entry.beatmap_md5.eq_ignore_ascii_case(md5)),
+                    songs_map: songs_index
+                        .and_then(|index| index.find(&entry.beatmap_md5))
+                        .map(Path::to_path_buf),
+                })
+                .collect()
+        };
         let total = self.preview_session.replay_library.entries.len();
         let dir = self
             .preview_session
@@ -3412,7 +3628,7 @@ impl SkinBuilderApp {
             .directory
             .as_ref()
             .map(|path| path.display().to_string())
-            .unwrap_or_default();
+            .unwrap_or_else(|| "файлы выбраны вручную".into());
         let mut open = self.replay_library_open;
         let mut action: Option<ReplayLibraryAction> = None;
         egui::Window::new("Библиотека реплеев")
@@ -3427,6 +3643,42 @@ impl SkinBuilderApp {
                     .font(theme::body_font(10.5))
                     .color(theme::TEXT_TERTIARY),
                 );
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .button("Индексировать osu! Songs…")
+                        .on_hover_text(
+                            "Фоновый индекс всех .osu по точному MD5; позволяет найти карту для записи библиотеки",
+                        )
+                        .clicked()
+                    {
+                        action = Some(ReplayLibraryAction::BuildSongsIndex);
+                    }
+                    match &self.songs_index {
+                        Some(index) => {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Songs: {} карт · {}",
+                                    index.len(),
+                                    index.root.display()
+                                ))
+                                .font(theme::body_font(10.5))
+                                .color(theme::TEXT_SECONDARY),
+                            )
+                            .on_hover_text(format!(
+                                "Просмотрено .osu: {} · замечаний: {}",
+                                index.scanned,
+                                index.errors.len()
+                            ));
+                        }
+                        None => {
+                            ui.label(
+                                RichText::new("Индекс osu! Songs не построен")
+                                    .font(theme::body_font(10.5))
+                                    .color(theme::TEXT_TERTIARY),
+                            );
+                        }
+                    }
+                });
                 ui.horizontal(|ui| {
                     ui.label("Поиск");
                     ui.add(
@@ -3546,6 +3798,12 @@ impl SkinBuilderApp {
                     self.relocating_replay = Some((id, path.clone()));
                     self.spawn_replay(path, true);
                 }
+            }
+            Some(ReplayLibraryAction::BuildSongsIndex) => self.choose_songs_index(),
+            Some(ReplayLibraryAction::OpenSongsMap(path)) => {
+                // Карта откроется в фоне; диалог библиотеки остаётся открытым,
+                // и запись реплея автоматически перейдёт в «Подходящие».
+                self.spawn_map(path);
             }
             None => {}
         }

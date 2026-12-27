@@ -194,6 +194,25 @@ impl SkinIni {
             document,
         }
     }
+
+    pub fn slider_border(&self) -> Option<[u8; 3]> {
+        self.document
+            .get("Colours", "SliderBorder")
+            .and_then(parse_colour)
+    }
+
+    pub fn slider_track_override(&self) -> Option<[u8; 3]> {
+        self.document
+            .get("Colours", "SliderTrackOverride")
+            .and_then(parse_colour)
+    }
+
+    pub fn hit_circle_overlay_above_number(&self) -> bool {
+        self.document
+            .get("General", "HitCircleOverlayAboveNumber")
+            .and_then(parse_bool)
+            .unwrap_or(true)
+    }
 }
 
 fn non_empty(value: Option<String>) -> Option<String> {

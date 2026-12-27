@@ -416,6 +416,19 @@ impl Renderer<'_> {
                 .copied()
                 .unwrap_or([255, 102, 171]))
         };
+        let ini_colours = self
+            .project
+            .selected_source(registry::INI_COLOURS)
+            .or_else(|| self.project.selected_source(registry::INI_GENERAL))
+            .and_then(|source| source.ini.as_ref());
+        let ini_general = self
+            .project
+            .selected_source(registry::INI_GENERAL)
+            .or_else(|| self.project.selected_source(registry::INI_HIT_CIRCLE))
+            .and_then(|source| source.ini.as_ref());
+        let slider_border_rgb = ini_colours.and_then(|ini| ini.slider_border());
+        let slider_track_rgb = ini_colours.and_then(|ini| ini.slider_track_override());
+        let overlay_above_number = ini_general.is_none_or(|ini| ini.hit_circle_overlay_above_number());
 
         for evaluated in scene.objects.iter().rev() {
             let HitObjectKind::Slider(slider) = &evaluated.object.kind else {
@@ -431,21 +444,71 @@ impl Renderer<'_> {
             if points.len() < 2 {
                 continue;
             }
-            let tint = with_alpha(colour(evaluated.object.combo_colour), evaluated.alpha);
+            let combo = colour(evaluated.object.combo_colour);
+            let tint = with_alpha(combo, evaluated.alpha);
+            let border = with_alpha(
+                slider_border_rgb.map_or(Color32::WHITE, rgb),
+                evaluated.alpha * 0.92,
+            );
+            let track = slider_track_rgb.map_or_else(
+                || {
+                    Color32::from_rgba_unmultiplied(
+                        (f32::from(combo.r()) * 0.25) as u8,
+                        (f32::from(combo.g()) * 0.25) as u8,
+                        (f32::from(combo.b()) * 0.25) as u8,
+                        (evaluated.alpha * 225.0) as u8,
+                    )
+                },
+                |c| {
+                    Color32::from_rgba_unmultiplied(
+                        c[0],
+                        c[1],
+                        c[2],
+                        (evaluated.alpha * 225.0) as u8,
+                    )
+                },
+            );
             self.painter.add(Shape::line(
                 points.clone(),
                 Stroke::new(
-                    self.length(radius * 2.0),
-                    with_alpha(Color32::WHITE, evaluated.alpha * 0.9),
+                    self.length(radius * 1.98),
+                    Color32::from_black_alpha((evaluated.alpha * 165.0) as u8),
                 ),
             ));
             self.painter.add(Shape::line(
-                points,
-                Stroke::new(
-                    self.length(radius * 1.72),
-                    Color32::from_rgba_unmultiplied(30, 30, 36, (evaluated.alpha * 240.0) as u8),
-                ),
+                points.clone(),
+                Stroke::new(self.length(radius * 1.88), border),
             ));
+            self.painter.add(Shape::line(
+                points,
+                Stroke::new(self.length(radius * 1.62), track),
+            ));
+            if slider.beat_length > 0.0 && map.difficulty.slider_tick_rate > 0.0 {
+                let tick_ms = slider.beat_length / f64::from(map.difficulty.slider_tick_rate);
+                if tick_ms > 10.0 && slider.span_duration > tick_ms + 10.0 {
+                    let mut elapsed_tick = tick_ms;
+                    while elapsed_tick < slider.span_duration - 10.0 {
+                        let p = slider
+                            .path
+                            .position_at_progress(elapsed_tick / slider.span_duration);
+                        let pos = self.playfield([p[0] + offset[0], p[1] + offset[1]]);
+                        if !self.draw_asset(
+                            "sliderscorepoint",
+                            pos,
+                            radius * 0.26,
+                            Color32::from_white_alpha((evaluated.alpha * 220.0) as u8),
+                            0.0,
+                        ) {
+                            self.painter.circle_filled(
+                                pos,
+                                self.length(radius * 0.09).max(1.5),
+                                Color32::from_white_alpha((evaluated.alpha * 210.0) as u8),
+                            );
+                        }
+                        elapsed_tick += tick_ms;
+                    }
+                }
+            }
             if slider.slides > 1 {
                 let samples = slider.path.samples();
                 if samples.len() >= 2 {
@@ -473,6 +536,20 @@ impl Renderer<'_> {
                             Color32::from_white_alpha((evaluated.alpha * 230.0) as u8),
                             Stroke::NONE,
                         ));
+                    }
+                    if slider.slides > 2 && scene.map_time >= evaluated.object.start_time {
+                        let start = samples[0];
+                        let next = samples[1];
+                        let start_angle = (start[1] - next[1]).atan2(start[0] - next[0]);
+                        let start_centre =
+                            self.playfield([start[0] + offset[0], start[1] + offset[1]]);
+                        let _ = self.draw_asset(
+                            "reversearrow",
+                            start_centre,
+                            radius * 1.8,
+                            Color32::from_white_alpha((evaluated.alpha * 255.0) as u8),
+                            start_angle,
+                        );
                     }
                 }
             }
@@ -504,13 +581,15 @@ impl Renderer<'_> {
                         self.painter
                             .circle_filled(centre, self.length(radius * 0.94), tint);
                     }
-                    if !self.draw_asset(
-                        "hitcircleoverlay",
-                        centre,
-                        diameter,
-                        Color32::from_white_alpha((evaluated.alpha * 255.0) as u8),
-                        0.0,
-                    ) {
+                    if !overlay_above_number
+                        && !self.draw_asset(
+                            "hitcircleoverlay",
+                            centre,
+                            diameter,
+                            Color32::from_white_alpha((evaluated.alpha * 255.0) as u8),
+                            0.0,
+                        )
+                    {
                         self.painter.circle_stroke(
                             centre,
                             self.length(radius * 0.96),
@@ -534,6 +613,21 @@ impl Renderer<'_> {
                             evaluated.object.combo_number.to_string(),
                             theme::mono_font(self.length(diameter * 0.45).max(8.0)),
                             Color32::from_white_alpha((evaluated.alpha * 255.0) as u8),
+                        );
+                    }
+                    if overlay_above_number
+                        && !self.draw_asset(
+                            "hitcircleoverlay",
+                            centre,
+                            diameter,
+                            Color32::from_white_alpha((evaluated.alpha * 255.0) as u8),
+                            0.0,
+                        )
+                    {
+                        self.painter.circle_stroke(
+                            centre,
+                            self.length(radius * 0.96),
+                            Stroke::new(self.length(2.0).max(1.0), tint),
                         );
                     }
                     if matches!(evaluated.object.kind, HitObjectKind::Circle)
@@ -1020,16 +1114,17 @@ impl Renderer<'_> {
 
     fn replay_cursor(&mut self, position: [f32; 2], pressed: bool) {
         let centre = self.playfield(position);
+        let cursor_scale = 32.0 * 0.625;
         if pressed {
             self.draw_asset(
                 "cursormiddle",
                 centre,
-                24.0,
+                24.0 * 0.625,
                 Color32::from_white_alpha(180),
                 0.0,
             );
         }
-        if !self.draw_asset("cursor", centre, 32.0, Color32::WHITE, 0.0) {
+        if !self.draw_asset("cursor", centre, cursor_scale, Color32::WHITE, 0.0) {
             self.painter
                 .circle_filled(centre, self.length(5.0), Color32::WHITE);
             self.painter.circle_stroke(
@@ -1568,12 +1663,7 @@ fn paint_texture(
 }
 
 fn with_alpha(colour: Color32, alpha: f32) -> Color32 {
-    Color32::from_rgba_unmultiplied(
-        colour.r(),
-        colour.g(),
-        colour.b(),
-        (colour.a() as f32 * alpha.clamp(0.0, 1.0)) as u8,
-    )
+    colour.gamma_multiply(alpha.clamp(0.0, 1.0))
 }
 
 fn uv_rect() -> Rect {

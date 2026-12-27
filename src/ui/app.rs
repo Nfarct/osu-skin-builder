@@ -2333,7 +2333,7 @@ impl SkinBuilderApp {
         let content = rect.shrink2(Vec2::new(10.0, 9.0));
         if collapse < 0.85 {
             ui.allocate_new_ui(egui::UiBuilder::new().max_rect(content), |ui| {
-                ui.set_clip_rect(rect);
+                ui.set_clip_rect(rect.intersect(ui.clip_rect()));
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     let narrow = rect.width() < 250.0;

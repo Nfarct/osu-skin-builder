@@ -59,6 +59,7 @@ pub struct SkinBuilderApp {
     include_credits: bool,
     ui_scale: UiScale,
     playback: Playback,
+    preview_options_open: bool,
     reference: preview::ReferenceOverlay,
     preview_session: PreviewSession,
     preview_audio: PreviewAudio,
@@ -405,6 +406,7 @@ impl SkinBuilderApp {
             include_credits: true,
             ui_scale: UiScale::new(1.0),
             playback: Playback::default(),
+            preview_options_open: false,
             reference: preview::ReferenceOverlay::default(),
             preview_session: PreviewSession::new(cache_dir.clone()),
             preview_audio: PreviewAudio::default(),
@@ -2646,16 +2648,21 @@ impl SkinBuilderApp {
                 ui.set_opacity(entrance);
                 self.preview_toolbar(ui, context);
                 self.preview_source_bar(ui, context);
-                self.preview_controls(ui, context);
-                self.parameter_sources(ui, context);
+                let real_mode = self.preview_session.state.mode
+                    != osu_skin_builder::core::preview_engine::PreviewMode::Layout;
+                if self.preview_tab == PreviewTab::Gameplay && real_mode {
+                    self.preview_seek_bar(ui, context);
+                }
+                if self.preview_options_open {
+                    self.preview_controls(ui, context);
+                    self.parameter_sources(ui, context);
+                }
                 let transition = self.motion.progress(
                     context,
                     Id::new(("scene", "preview")),
                     timing::PANEL,
                     Easing::EaseOutCubic,
                 );
-                let real_mode = self.preview_session.state.mode
-                    != osu_skin_builder::core::preview_engine::PreviewMode::Layout;
                 if !real_mode {
                     self.playback
                         .advance(context, self.project.preview.playback_speed);
@@ -2673,6 +2680,7 @@ impl SkinBuilderApp {
                 if should_play && audio_path.is_some() && self.audio.is_active() {
                     self.audio.stop();
                 }
+                self.preview_audio.set_volume(self.settings.preview_volume);
                 let audio_pending = self.preview_audio.sync(
                     audio_path.as_deref(),
                     if audio_on {
@@ -2750,9 +2758,9 @@ impl SkinBuilderApp {
                         .position(|tab| *tab == self.preview_tab)
                         .unwrap_or(0);
                     let controls_width = if self.preview_tab == PreviewTab::Gameplay {
-                        if compact { 190.0 } else { 232.0 }
+                        if compact { 224.0 } else { 268.0 }
                     } else {
-                        0.0
+                        34.0
                     };
                     let tabs_width = (ui.available_width() - controls_width - 8.0).max(72.0);
                     ui.allocate_ui_with_layout(
@@ -2893,6 +2901,27 @@ impl SkinBuilderApp {
                             }
                         });
                     }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if widgets::button(
+                            ui,
+                            &mut self.motion,
+                            Id::new("preview_options_toggle"),
+                            Some(Icon::Settings),
+                            "",
+                            if self.preview_options_open {
+                                ButtonStyle::AccentSurface
+                            } else {
+                                ButtonStyle::Ghost
+                            },
+                            true,
+                            Vec2::new(30.0, 30.0),
+                        )
+                        .on_hover_text("Параметры сцены (фон, CS, Dim, эталон, skin.ini)")
+                        .clicked()
+                        {
+                            self.preview_options_open = !self.preview_options_open;
+                        }
+                    });
                 });
             });
     }
@@ -3140,6 +3169,82 @@ impl SkinBuilderApp {
             });
     }
 
+    fn preview_seek_bar(&mut self, ui: &mut egui::Ui, context: &egui::Context) {
+        egui::Frame::new()
+            .fill(theme::SURFACE)
+            .inner_margin(egui::Margin::symmetric(10, 2))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let duration = self.preview_session.duration();
+                    let mut time = self.preview_session.state.time as f32;
+                    let audio_error = self.preview_audio.error().map(str::to_owned);
+                    let audio_hint = match &audio_error {
+                        Some(error) => error.clone(),
+                        None => match self.preview_session.audio_path() {
+                            Some(path) => format!("Аудио: {}", path.display()),
+                            None => "У карты не указан AudioFilename".into(),
+                        },
+                    };
+                    ui.label(
+                        RichText::new(format!("{:.2} s", time / 1000.0))
+                            .font(theme::mono_font(10.5))
+                            .color(if audio_error.is_some() {
+                                theme::WARNING
+                            } else {
+                                theme::TEXT_SECONDARY
+                            }),
+                    )
+                    .on_hover_text(audio_hint);
+                    let width = (ui.available_width() - 208.0).max(64.0);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(width, 24.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            if widgets::slider(
+                                ui,
+                                &mut self.motion,
+                                Id::new("real_preview_seek"),
+                                &mut time,
+                                0.0..=duration.max(1.0) as f32,
+                            ) {
+                                self.preview_session.seek(f64::from(time));
+                            }
+                        },
+                    );
+                    ui.label(
+                        RichText::new(format!("{:.2} s", duration / 1000.0))
+                            .font(theme::mono_font(10.5))
+                            .color(theme::TEXT_TERTIARY),
+                    );
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(format!("{:.0}%", self.settings.preview_volume * 100.0))
+                            .font(theme::mono_font(10.5))
+                            .color(theme::TEXT_SECONDARY),
+                    )
+                    .on_hover_text("Громкость музыки карты");
+                    let mut vol = self.settings.preview_volume * 100.0;
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(66.0, 24.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            if widgets::slider(
+                                ui,
+                                &mut self.motion,
+                                Id::new("preview_audio_volume"),
+                                &mut vol,
+                                0.0..=100.0,
+                            ) {
+                                self.settings.preview_volume = (vol / 100.0).clamp(0.0, 1.0);
+                                self.preview_audio.set_volume(self.settings.preview_volume);
+                                self.save_settings(context);
+                            }
+                        },
+                    );
+                });
+            });
+    }
+
     fn preview_controls(&mut self, ui: &mut egui::Ui, context: &egui::Context) {
         let compact = ui.available_width() < 650.0;
         let real_mode = self.preview_session.state.mode
@@ -3315,51 +3420,7 @@ impl SkinBuilderApp {
                 if self.reference.open {
                     self.reference_comparison_panel(ui, context);
                 }
-                if self.preview_tab == PreviewTab::Gameplay && real_mode {
-                    ui.horizontal(|ui| {
-                        let duration = self.preview_session.duration();
-                        let mut time = self.preview_session.state.time as f32;
-                        let audio_error = self.preview_audio.error().map(str::to_owned);
-                        let audio_hint = match &audio_error {
-                            Some(error) => error.clone(),
-                            None => match self.preview_session.audio_path() {
-                                Some(path) => format!("Аудио: {}", path.display()),
-                                None => "У карты не указан AudioFilename".into(),
-                            },
-                        };
-                        ui.label(
-                            RichText::new(format!("{:.2} s", time / 1000.0))
-                                .font(theme::mono_font(10.5))
-                                .color(if audio_error.is_some() {
-                                    theme::WARNING
-                                } else {
-                                    theme::TEXT_SECONDARY
-                                }),
-                        )
-                        .on_hover_text(audio_hint);
-                        let width = (ui.available_width() - 100.0).max(80.0);
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(width, 28.0),
-                            Layout::left_to_right(Align::Center),
-                            |ui| {
-                                if widgets::slider(
-                                    ui,
-                                    &mut self.motion,
-                                    Id::new("real_preview_seek"),
-                                    &mut time,
-                                    0.0..=duration.max(1.0) as f32,
-                                ) {
-                                    self.preview_session.seek(f64::from(time));
-                                }
-                            },
-                        );
-                        ui.label(
-                            RichText::new(format!("{:.2} s", duration / 1000.0))
-                                .font(theme::mono_font(10.5))
-                                .color(theme::TEXT_TERTIARY),
-                        );
-                    });
-                } else if self.preview_tab == PreviewTab::Gameplay {
+                if self.preview_tab == PreviewTab::Gameplay && !real_mode {
                     ui.horizontal(|ui| {
                         for (id, label, value) in [
                             (

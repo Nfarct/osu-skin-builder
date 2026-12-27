@@ -445,7 +445,6 @@ impl Renderer<'_> {
                 continue;
             }
             let combo = colour(evaluated.object.combo_colour);
-            let tint = with_alpha(combo, evaluated.alpha);
             let border = with_alpha(
                 slider_border_rgb.map_or(Color32::WHITE, rgb),
                 evaluated.alpha * 0.92,
@@ -469,32 +468,15 @@ impl Renderer<'_> {
                 },
             );
             let shadow_color = Color32::from_black_alpha((evaluated.alpha * 165.0) as u8);
-            let start_pt = points[0];
-            let end_pt = points[points.len() - 1];
-            for pt in [start_pt, end_pt] {
-                self.painter
-                    .circle_filled(pt, self.length(radius * 0.99), shadow_color);
-            }
-            self.painter.add(Shape::line(
-                points.clone(),
-                Stroke::new(self.length(radius * 1.98), shadow_color),
-            ));
-            for pt in [start_pt, end_pt] {
-                self.painter
-                    .circle_filled(pt, self.length(radius * 0.94), border);
-            }
-            self.painter.add(Shape::line(
-                points.clone(),
-                Stroke::new(self.length(radius * 1.88), border),
-            ));
-            for pt in [start_pt, end_pt] {
-                self.painter
-                    .circle_filled(pt, self.length(radius * 0.81), track);
-            }
-            self.painter.add(Shape::line(
-                points,
-                Stroke::new(self.length(radius * 1.62), track),
-            ));
+            let center_track = Color32::from_rgba_unmultiplied(
+                track.r().saturating_add(36),
+                track.g().saturating_add(36),
+                track.b().saturating_add(36),
+                (evaluated.alpha * 195.0) as u8,
+            );
+            paint_slider_ribbon(&self.painter, &points, self.length(radius * 0.99), shadow_color, shadow_color);
+            paint_slider_ribbon(&self.painter, &points, self.length(radius * 0.94), border, border);
+            paint_slider_ribbon(&self.painter, &points, self.length(radius * 0.81), track, center_track);
             if slider.beat_length > 0.0 && map.difficulty.slider_tick_rate > 0.0 {
                 let tick_ms = slider.beat_length / f64::from(map.difficulty.slider_tick_rate);
                 if tick_ms > 10.0 && slider.span_duration > tick_ms + 10.0 {
@@ -567,13 +549,15 @@ impl Renderer<'_> {
             }
             if self.project.preview.show_approach {
                 if let Some(scale) = evaluated.approach_scale {
+                    let approach_tint =
+                        with_alpha(colour(evaluated.object.combo_colour), evaluated.approach_alpha);
                     self.map_approach(
                         self.playfield([
                             evaluated.object.position[0] + offset[0],
                             evaluated.object.position[1] + offset[1],
                         ]),
                         radius * 2.0 * scale,
-                        tint,
+                        approach_tint,
                     );
                 }
             }
@@ -588,10 +572,13 @@ impl Renderer<'_> {
             ]);
             match &evaluated.object.kind {
                 HitObjectKind::Circle | HitObjectKind::Slider(_) => {
-                    let diameter = radius * 2.0;
+                    let diameter = radius * 2.0 * evaluated.hit_scale;
                     if !self.draw_asset("hitcircle", centre, diameter, tint, 0.0) {
-                        self.painter
-                            .circle_filled(centre, self.length(radius * 0.94), tint);
+                        self.painter.circle_filled(
+                            centre,
+                            self.length(radius * 0.94 * evaluated.hit_scale),
+                            tint,
+                        );
                     }
                     if !overlay_above_number
                         && !self.draw_asset(
@@ -646,7 +633,11 @@ impl Renderer<'_> {
                         && self.project.preview.show_approach
                     {
                         if let Some(scale) = evaluated.approach_scale {
-                            self.map_approach(centre, diameter * scale, tint);
+                            let approach_tint = with_alpha(
+                                colour(evaluated.object.combo_colour),
+                                evaluated.approach_alpha,
+                            );
+                            self.map_approach(centre, radius * 2.0 * scale, approach_tint);
                         }
                     }
                 }
@@ -704,7 +695,7 @@ impl Renderer<'_> {
             }
         }
         if let Some(cursor) = scene.cursor {
-            self.replay_cursor(cursor.position, cursor.keys != 0);
+            self.replay_cursor(cursor.position, cursor.keys != 0, &scene.cursor_trail);
         }
     }
 
@@ -1124,24 +1115,55 @@ impl Renderer<'_> {
         }
     }
 
-    fn replay_cursor(&mut self, position: [f32; 2], pressed: bool) {
+    fn replay_cursor(
+        &mut self,
+        position: [f32; 2],
+        pressed: bool,
+        trail: &[osu_skin_builder::core::preview_engine::CursorSample],
+    ) {
+        let cursor_expand = self
+            .project
+            .selected_source(registry::INI_GENERAL)
+            .and_then(|source| source.ini.as_ref())
+            .and_then(|ini| ini.cursor_expand)
+            .unwrap_or(true);
+        let expand = if pressed && cursor_expand { 1.25 } else { 1.0 };
+        let cursor_scale = 32.0 * 0.625 * expand;
+        let trail_len = trail.len().max(1);
+        for (index, sample) in trail.iter().rev().enumerate() {
+            let t = (index + 1) as f32 / trail_len as f32;
+            let pos = self.playfield(sample.position);
+            let alpha = (t * 0.65 * 255.0) as u8;
+            if !self.draw_asset(
+                "cursortrail",
+                pos,
+                28.0 * 0.625 * (0.65 + 0.35 * t),
+                Color32::from_white_alpha(alpha),
+                0.0,
+            ) {
+                self.painter.circle_filled(
+                    pos,
+                    self.length(3.5 * t),
+                    Color32::from_white_alpha((t * 0.45 * 255.0) as u8),
+                );
+            }
+        }
         let centre = self.playfield(position);
-        let cursor_scale = 32.0 * 0.625;
         if pressed {
             self.draw_asset(
                 "cursormiddle",
                 centre,
-                24.0 * 0.625,
-                Color32::from_white_alpha(180),
+                24.0 * 0.625 * expand,
+                Color32::from_white_alpha(200),
                 0.0,
             );
         }
         if !self.draw_asset("cursor", centre, cursor_scale, Color32::WHITE, 0.0) {
             self.painter
-                .circle_filled(centre, self.length(5.0), Color32::WHITE);
+                .circle_filled(centre, self.length(5.0 * expand), Color32::WHITE);
             self.painter.circle_stroke(
                 centre,
-                self.length(8.0),
+                self.length(8.0 * expand),
                 Stroke::new(self.length(1.4), Color32::from_black_alpha(180)),
             );
         }
@@ -1671,6 +1693,77 @@ fn paint_texture(
         });
     }
     mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+    painter.add(mesh);
+}
+
+fn paint_slider_ribbon(
+    painter: &egui::Painter,
+    points: &[Pos2],
+    half_width: f32,
+    edge_color: Color32,
+    center_color: Color32,
+) {
+    if points.len() < 2 || half_width <= 0.5 {
+        return;
+    }
+    let start_pt = points[0];
+    let end_pt = points[points.len() - 1];
+    if edge_color == center_color {
+        for pt in [start_pt, end_pt] {
+            painter.circle_filled(pt, half_width, edge_color);
+        }
+        painter.add(Shape::line(
+            points.to_vec(),
+            Stroke::new(half_width * 2.0, edge_color),
+        ));
+        return;
+    }
+    for pt in [start_pt, end_pt] {
+        painter.circle_filled(pt, half_width, edge_color);
+        painter.circle_filled(pt, half_width * 0.65, center_color);
+    }
+    let mut mesh = egui::Mesh::default();
+    for index in 0..points.len() {
+        let p = points[index];
+        let dir = if index == 0 {
+            points[1] - p
+        } else if index + 1 == points.len() {
+            p - points[index - 1]
+        } else {
+            points[index + 1] - points[index - 1]
+        };
+        let len = dir.length();
+        let normal = if len > 1e-4 {
+            Vec2::new(-dir.y / len, dir.x / len)
+        } else {
+            Vec2::new(0.0, 1.0)
+        };
+        let base = mesh.vertices.len() as u32;
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: p + normal * half_width,
+            uv: Pos2::ZERO,
+            color: edge_color,
+        });
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: p,
+            uv: Pos2::ZERO,
+            color: center_color,
+        });
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: p - normal * half_width,
+            uv: Pos2::ZERO,
+            color: edge_color,
+        });
+        if index > 0 {
+            let prev = base - 3;
+            mesh.indices.extend_from_slice(&[
+                prev, prev + 1, base,
+                prev + 1, base + 1, base,
+                prev + 1, prev + 2, base + 1,
+                prev + 2, base + 2, base + 1,
+            ]);
+        }
+    }
     painter.add(mesh);
 }
 

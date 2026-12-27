@@ -72,8 +72,11 @@ pub struct EvaluatedObject<'a> {
     pub position: [f32; 2],
     pub stack_offset: [f32; 2],
     pub alpha: f32,
+    pub hit_scale: f32,
     pub approach_scale: Option<f32>,
+    pub approach_alpha: f32,
     pub slider_progress: Option<f64>,
+    pub slider_angle: Option<f32>,
 }
 
 #[derive(Debug)]
@@ -86,6 +89,7 @@ pub struct EvaluatedScene<'a> {
     pub rate: f64,
     pub objects: Vec<EvaluatedObject<'a>>,
     pub cursor: Option<CursorSample>,
+    pub cursor_trail: Vec<CursorSample>,
 }
 
 pub const MOD_DOUBLE_TIME: u32 = 64;
@@ -180,6 +184,7 @@ pub fn evaluate_scene_with_manual<'a>(
             rate: 1.0,
             objects: Vec::new(),
             cursor: None,
+            cursor_trail: Vec::new(),
         };
     }
     let compatible_replay = (state.mode == PreviewMode::Replay)
@@ -203,39 +208,65 @@ pub fn evaluate_scene_with_manual<'a>(
         .map(|object| {
             let age = map_time - object.start_time;
             let fade = ((age + preempt) / fade_in).clamp(0.0, 1.0) as f32;
-            let after = ((map_time - object.end_time) / 180.0).clamp(0.0, 1.0) as f32;
+            let after = ((map_time - object.end_time) / 220.0).clamp(0.0, 1.0) as f32;
             let alpha = fade * (1.0 - after);
+            let hit_scale = if matches!(object.kind, HitObjectKind::Circle) && after > 0.0 {
+                1.0 + 0.36 * after
+            } else {
+                1.0
+            };
             let stack_offset = object.stack_offset(map.difficulty.circle_size);
-            let (base_pos, slider_progress) = match &object.kind {
-                HitObjectKind::Circle => (object.position, None),
-                HitObjectKind::Slider(slider) => (
-                    slider.position_at(object.start_time, map_time),
-                    Some(((map_time - object.start_time) / slider.duration).clamp(0.0, 1.0)),
-                ),
-                HitObjectKind::Spinner => ([256.0, 192.0], None),
+            let (base_pos, slider_progress, slider_angle) = match &object.kind {
+                HitObjectKind::Circle => (object.position, None, None),
+                HitObjectKind::Slider(slider) => {
+                    let pos = slider.position_at(object.start_time, map_time);
+                    let ahead = slider.position_at(object.start_time, map_time + 8.0);
+                    let behind = slider.position_at(object.start_time, map_time - 8.0);
+                    let dx = ahead[0] - behind[0];
+                    let dy = ahead[1] - behind[1];
+                    let angle = (dx * dx + dy * dy > 1e-4).then(|| dy.atan2(dx));
+                    (
+                        pos,
+                        Some(((map_time - object.start_time) / slider.duration).clamp(0.0, 1.0)),
+                        angle,
+                    )
+                }
+                HitObjectKind::Spinner => ([256.0, 192.0], None, None),
             };
             let position = [base_pos[0] + stack_offset[0], base_pos[1] + stack_offset[1]];
             let approach_scale =
                 (age < 0.0).then(|| 1.0 + 3.0 * (-age / preempt).clamp(0.0, 1.0) as f32);
+            let approach_alpha = if age < 0.0 {
+                ((age + preempt) / (preempt * 0.45).min(300.0)).clamp(0.0, 1.0) as f32 * 0.9
+            } else {
+                0.0
+            };
             EvaluatedObject {
                 object,
                 position,
                 stack_offset,
                 alpha,
+                hit_scale,
                 approach_scale,
+                approach_alpha,
                 slider_progress,
+                slider_angle,
             }
         })
         .collect();
     // Кадры реплея уже записаны в реальном времени с учётом модов, поэтому
     // курсор ищется по state.time, а не по map_time.
     let cursor = compatible_replay.and_then(|track| track.cursor_at(state.time));
+    let cursor_trail = compatible_replay
+        .map(|track| track.cursor_trail_at(state.time, 14, 150.0))
+        .unwrap_or_default();
     EvaluatedScene {
         time: state.time,
         map_time,
         rate,
         objects,
         cursor,
+        cursor_trail,
     }
 }
 

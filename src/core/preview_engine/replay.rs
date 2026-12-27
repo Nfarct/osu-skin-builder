@@ -141,6 +141,25 @@ impl ReplayTrack {
             keys: if amount < 1.0 { a.keys } else { b.keys },
         })
     }
+
+    pub fn cursor_trail_at(
+        &self,
+        time: f64,
+        count: usize,
+        window_ms: f64,
+    ) -> Vec<CursorSample> {
+        if count == 0 || window_ms <= 0.0 || self.frames.is_empty() {
+            return Vec::new();
+        }
+        (1..=count)
+            .filter_map(|step| {
+                let sample_time = time - (step as f64 / count as f64) * window_ms;
+                (sample_time >= 0.0)
+                    .then(|| self.cursor_at(sample_time))
+                    .flatten()
+            })
+            .collect()
+    }
 }
 
 fn sample(frame: &ReplayFrame) -> CursorSample {

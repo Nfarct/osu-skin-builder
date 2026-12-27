@@ -14,6 +14,7 @@ pub struct UiSettings {
     pub reduced_motion: bool,
     pub show_intro: bool,
     pub decorative_effects: bool,
+    pub preview_volume: f32,
     pub preview: PreviewSettings,
 }
 
@@ -24,6 +25,7 @@ impl Default for UiSettings {
             reduced_motion: false,
             show_intro: true,
             decorative_effects: true,
+            preview_volume: 0.35,
             preview: PreviewSettings::default(),
         }
     }
@@ -58,6 +60,11 @@ impl UiSettings {
         let data = fs::read(path)?;
         let mut settings: Self = serde_json::from_slice(&data)?;
         settings.interface_scale = settings.interface_scale.clamp(0.80, 1.50);
+        settings.preview_volume = if settings.preview_volume.is_finite() {
+            settings.preview_volume.clamp(0.0, 1.0)
+        } else {
+            0.35
+        };
         settings.preview.background_dim = settings.preview.background_dim.clamp(0.0, 1.0);
         settings.preview.circle_size = settings.preview.circle_size.clamp(0.0, 10.0);
         settings.preview.playback_speed = if settings.preview.playback_speed < 0.75 {
@@ -90,6 +97,7 @@ mod tests {
             reduced_motion: true,
             show_intro: false,
             decorative_effects: false,
+            preview_volume: 0.45,
             preview: PreviewSettings {
                 background_dim: 0.4,
                 circle_size: 6.0,

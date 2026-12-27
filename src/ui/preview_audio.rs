@@ -42,6 +42,7 @@ pub struct PreviewAudio {
     failed_path: Option<PathBuf>,
     error: Option<String>,
     speed: f32,
+    volume: f32,
     last_position_ms: f64,
     sender: Sender<LoadMessage>,
     receiver: Receiver<LoadMessage>,
@@ -60,6 +61,7 @@ impl Default for PreviewAudio {
             failed_path: None,
             error: None,
             speed: 1.0,
+            volume: 0.35,
             last_position_ms: 0.0,
             sender,
             receiver,
@@ -72,6 +74,20 @@ impl PreviewAudio {
     /// Последняя ошибка аудио (устройство, декодирование, перемотка).
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
+    }
+
+    pub fn set_volume(&mut self, volume: f32) {
+        let volume = if volume.is_finite() {
+            volume.clamp(0.0, 1.0)
+        } else {
+            0.35
+        };
+        if (self.volume - volume).abs() > 0.001 {
+            self.volume = volume;
+            if let Some(player) = &self.player {
+                player.set_volume(volume);
+            }
+        }
     }
 
     /// Немедленно ставит трек на паузу (например, когда запущен звук элемента скина).
@@ -255,6 +271,7 @@ impl PreviewAudio {
         let player = Player::connect_new(device.mixer());
         player.append(decoder);
         player.set_speed(speed);
+        player.set_volume(self.volume);
         let mut error = None;
         if position_ms > START_SEEK_THRESHOLD_MS {
             let target = Duration::from_secs_f64(position_ms / 1000.0);

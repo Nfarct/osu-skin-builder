@@ -88,9 +88,7 @@ impl PreviewSession {
 
     fn bind_replay(&mut self, replay: ReplayTrack, manual: bool) -> Result<(), String> {
         let Some(map) = self.current_map() else {
-            return Err(
-                "Карта не выбрана: сначала откройте .osu или .osz, затем реплей.".into(),
-            );
+            return Err("Карта не выбрана: сначала откройте .osu или .osz, затем реплей.".into());
         };
         use osu_skin_builder::core::preview_engine::{ReplayCompatibility, replay_compatibility};
         let compatibility = replay_compatibility(map, &replay);
@@ -149,11 +147,9 @@ impl PreviewSession {
         if self.state.mode != PreviewMode::Replay {
             return 1.0;
         }
-        self.replay
-            .as_ref()
-            .map_or(1.0, |track| {
-                osu_skin_builder::core::preview_engine::replay_rate(track.metadata.mods)
-            })
+        self.replay.as_ref().map_or(1.0, |track| {
+            osu_skin_builder::core::preview_engine::replay_rate(track.metadata.mods)
+        })
     }
 
     pub fn duration(&self) -> f64 {
@@ -252,11 +248,9 @@ mod tests {
     const MAP: &str = "osu file format v14\n[General]\nAudioFilename: song.mp3\n[Difficulty]\nApproachRate:5\n[HitObjects]\n256,192,1000,1,0\n";
 
     fn session() -> PreviewSession {
-        let map = BeatmapDocument::parse(
-            MAP.as_bytes(),
-            PathBuf::from("album").join("fixture.osu"),
-        )
-        .unwrap();
+        let map =
+            BeatmapDocument::parse(MAP.as_bytes(), PathBuf::from("album").join("fixture.osu"))
+                .unwrap();
         let mut session = PreviewSession::new(PathBuf::from("cache"));
         session.set_map_set(BeatmapSetDocument {
             root: PathBuf::from("album"),
@@ -350,9 +344,7 @@ mod tests {
         assert_eq!(session.state.mode, PreviewMode::Map);
         assert_eq!(session.state.time, 700.0);
 
-        let error = session
-            .set_replay(replay(&md5, 2, 0, 5000.0))
-            .unwrap_err();
+        let error = session.set_replay(replay(&md5, 2, 0, 5000.0)).unwrap_err();
         assert!(error.contains("osu!catch"), "{error}");
         assert!(error.contains("без реплея"), "{error}");
         assert!(session.replay.is_none());
@@ -376,7 +368,10 @@ mod tests {
         assert_eq!(session.state.time, 600.0);
         let scene = session.evaluated_scene().unwrap();
         assert_eq!(scene.map_time, 900.0);
-        assert!(scene.cursor.is_some(), "ручная привязка всё равно даёт курсор");
+        assert!(
+            scene.cursor.is_some(),
+            "ручная привязка всё равно даёт курсор"
+        );
 
         // Автоматическая привязка снова снимает пометку «вручную».
         session.set_replay(replay(&md5, 0, 0, 5000.0)).unwrap();
@@ -409,16 +404,12 @@ mod tests {
         // DT: позиция на таймлайне карты в 1.5 раза дальше, аудио играет в 1.5×
         // быстрее демо-скорости, но скорость не удваивается.
         let md5 = session.current_map().unwrap().md5.clone();
-        session
-            .set_replay(replay(&md5, 0, 64, 5000.0))
-            .unwrap();
+        session.set_replay(replay(&md5, 0, 64, 5000.0)).unwrap();
         assert_eq!(session.audio_position_ms(), 1500.0);
         assert_eq!(session.audio_speed(), 0.75);
 
         // HT: 0.75×, с демо-скоростью 0.5 → 0.375×.
-        session
-            .set_replay(replay(&md5, 0, 256, 5000.0))
-            .unwrap();
+        session.set_replay(replay(&md5, 0, 256, 5000.0)).unwrap();
         assert_eq!(session.audio_position_ms(), 750.0);
         assert_eq!(session.audio_speed(), 0.375);
 

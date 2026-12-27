@@ -149,7 +149,11 @@ impl PreviewAudio {
                 }
                 return false;
             }
-            if self.loading.as_ref().is_none_or(|(_, loading)| loading != path) {
+            if self
+                .loading
+                .as_ref()
+                .is_none_or(|(_, loading)| loading != path)
+            {
                 self.loading = None;
                 self.start_load(path);
             }
@@ -200,10 +204,7 @@ impl PreviewAudio {
         let sender = self.sender.clone();
         thread::spawn(move || {
             let result = fs::read(&path_owned).map_err(|error| {
-                format!(
-                    "Не удалось открыть аудио {}: {error}",
-                    path_owned.display()
-                )
+                format!("Не удалось открыть аудио {}: {error}", path_owned.display())
             });
             let _ = sender.send(LoadMessage {
                 token,
@@ -359,7 +360,10 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(5));
         }
-        let error = audio.error().expect("ошибка отсутствующего файла").to_owned();
+        let error = audio
+            .error()
+            .expect("ошибка отсутствующего файла")
+            .to_owned();
         assert!(error.contains("Не удалось открыть аудио"), "{error}");
         assert!(!audio.is_loaded());
         // Повторные кадры не запускают новую загрузку и не меняют ошибку.

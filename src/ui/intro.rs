@@ -80,10 +80,14 @@ impl Intro {
             (
                 input.key_pressed(egui::Key::Escape),
                 input.key_pressed(egui::Key::Enter),
+                input.key_pressed(egui::Key::Space),
                 input.pointer.primary_pressed(),
             )
         });
-        if (input.0 || input.1 || input.2) && self.exiting_at.is_none() && self.elapsed() > 0.05 {
+        if (input.0 || input.1 || input.2 || input.3)
+            && self.exiting_at.is_none()
+            && self.elapsed() > 0.05
+        {
             self.frozen_at = Some(self.elapsed());
             if ready && init_error.is_none() {
                 self.exiting_at = Some(Instant::now());

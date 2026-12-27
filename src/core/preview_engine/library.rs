@@ -142,7 +142,8 @@ impl ReplayLibrary {
                 }
             }
         }
-        self.entries.retain(|entry| !prefs.hidden.contains(&entry.id));
+        self.entries
+            .retain(|entry| !prefs.hidden.contains(&entry.id));
     }
 
     /// Записывает текущие имена/избранное/скрытые записи обратно в prefs.
@@ -241,7 +242,9 @@ pub fn scan_replay_library(directory: &Path) -> ReplayLibrary {
     }
     // Дубликаты путей (например, после переименования) не нужны.
     let mut seen = BTreeSet::new();
-    library.entries.retain(|entry| seen.insert(entry.id.clone()));
+    library
+        .entries
+        .retain(|entry| seen.insert(entry.id.clone()));
     library
 }
 
@@ -252,9 +255,7 @@ pub fn matching_replays<'a>(
     library
         .entries
         .iter()
-        .filter(|entry| {
-            entry.game_mode == 0 && entry.beatmap_md5.eq_ignore_ascii_case(&map.md5)
-        })
+        .filter(|entry| entry.game_mode == 0 && entry.beatmap_md5.eq_ignore_ascii_case(&map.md5))
         .collect()
 }
 
@@ -473,20 +474,16 @@ mod tests {
         let file = directory.path().join("replay.osr");
         fs::write(&file, b"placeholder").unwrap();
         let mut library = ReplayLibrary {
-            entries: vec![entry(
-                file.to_str().unwrap(),
-                "abc",
-                "Player",
-                0,
-                true,
-            )],
+            entries: vec![entry(file.to_str().unwrap(), "abc", "Player", 0, true)],
             errors: Vec::new(),
             directory: Some(directory.path().to_path_buf()),
         };
         let id = library.entries[0].id.clone();
         let mut prefs = ReplayLibraryPrefs::default();
         prefs.favorites.insert(id.clone());
-        prefs.custom_names.insert(id.clone(), "Мой лучший ран".into());
+        prefs
+            .custom_names
+            .insert(id.clone(), "Мой лучший ран".into());
 
         let prefs_path = directory.path().join("cache/replay-library.json");
         save_replay_prefs(&prefs_path, &prefs).unwrap();
@@ -531,7 +528,10 @@ mod tests {
         let id = library.entries[0].id.clone();
         prefs.custom_names.insert(id, "Переименованный".into());
         library.apply_prefs(&prefs);
-        assert!(!library.entries[0].available, "файла нет — источник не найден");
+        assert!(
+            !library.entries[0].available,
+            "файла нет — источник не найден"
+        );
         assert_eq!(library.entries[0].display_name, "Переименованный");
     }
 

@@ -11,13 +11,11 @@ pub use beatmap::{
 pub use curve::{CurveKind, SliderPath};
 pub use library::{
     BeatmapSetDocument, LibraryError, ReplayGroups, ReplayLibrary, ReplayLibraryEntry,
-    ReplayLibraryPrefs, import_beatmap_source, load_replay_prefs, matching_replays, replay_entry_id,
-    save_replay_prefs, scan_replay_library,
+    ReplayLibraryPrefs, import_beatmap_source, load_replay_prefs, matching_replays,
+    replay_entry_id, save_replay_prefs, scan_replay_library,
 };
 pub use replay::{CursorSample, ReplayError, ReplayFrame, ReplayMetadata, ReplayTrack};
-pub use songs_index::{
-    SongsIndex, build_songs_index, load_songs_index, save_songs_index,
-};
+pub use songs_index::{SongsIndex, build_songs_index, load_songs_index, save_songs_index};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreviewMode {
@@ -368,7 +366,12 @@ mod tests {
             replay_compatibility(&map, &mania),
             ReplayCompatibility::UnsupportedMode(3)
         );
-        assert!(replay_compatibility(&map, &mania).reason().unwrap().contains("osu!mania"));
+        assert!(
+            replay_compatibility(&map, &mania)
+                .reason()
+                .unwrap()
+                .contains("osu!mania")
+        );
 
         let mut state = PlaybackState {
             mode: PreviewMode::Replay,
@@ -376,10 +379,16 @@ mod tests {
             ..Default::default()
         };
         let scene = evaluate_scene(&map, Some(&mania), &state);
-        assert!(scene.cursor.is_none(), "несовместимый реплей не даёт курсор");
+        assert!(
+            scene.cursor.is_none(),
+            "несовместимый реплей не даёт курсор"
+        );
         assert_eq!(scene.rate, 1.0);
         state.mode = PreviewMode::Map;
         let scene = evaluate_scene(&map, Some(&replay(0, 0, &map.md5)), &state);
-        assert!(scene.cursor.is_none(), "в режиме карты курсор реплея не рисуется");
+        assert!(
+            scene.cursor.is_none(),
+            "в режиме карты курсор реплея не рисуется"
+        );
     }
 }

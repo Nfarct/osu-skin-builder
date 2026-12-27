@@ -297,10 +297,7 @@ fn replay_row(
             && let Some(map) = &row.songs_map
             && ui
                 .button("Карта из Songs")
-                .on_hover_text(format!(
-                    "Открыть найденную по MD5 карту: {}",
-                    map.display()
-                ))
+                .on_hover_text(format!("Открыть найденную по MD5 карту: {}", map.display()))
                 .clicked()
         {
             *action = Some(ReplayLibraryAction::OpenSongsMap(map.clone()));
@@ -2008,7 +2005,11 @@ impl SkinBuilderApp {
 
     /// Запоминает изменение выбора/источников для Ctrl+Z / Ctrl+Shift+Z.
     /// Карта, реплей, настройки окна и предпросмотра не затрагиваются.
-    fn record_history(&mut self, label: &'static str, before: ProjectState) -> Option<HistoryEntry> {
+    fn record_history(
+        &mut self,
+        label: &'static str,
+        before: ProjectState,
+    ) -> Option<HistoryEntry> {
         let after = self.snapshot();
         if before.equivalent(&after) {
             return None;
@@ -3508,7 +3509,10 @@ impl SkinBuilderApp {
         {
             *existing = entry.clone();
         } else {
-            self.preview_session.replay_library.entries.push(entry.clone());
+            self.preview_session
+                .replay_library
+                .entries
+                .push(entry.clone());
         }
         self.save_replay_prefs_now();
         entry
@@ -3590,11 +3594,18 @@ impl SkinBuilderApp {
     /// Убирает запись из библиотеки и скрывает её в сохранённых пометках.
     /// Файл .osr на диске не трогается.
     fn remove_replay_from_library(&mut self, id: &str) {
-        self.preview_session.replay_library.entries.retain(|entry| entry.id != id);
+        self.preview_session
+            .replay_library
+            .entries
+            .retain(|entry| entry.id != id);
         self.replay_library_prefs.hidden.insert(id.to_owned());
         self.replay_library_prefs.favorites.remove(id);
         self.replay_library_prefs.custom_names.remove(id);
-        if self.renaming_replay.as_ref().is_some_and(|(renaming, _)| renaming == id) {
+        if self
+            .renaming_replay
+            .as_ref()
+            .is_some_and(|(renaming, _)| renaming == id)
+        {
             self.renaming_replay = None;
         }
         self.save_replay_prefs_now();
@@ -3787,7 +3798,9 @@ impl SkinBuilderApp {
                 if name.is_empty() {
                     self.replay_library_prefs.custom_names.remove(&id);
                 } else {
-                    self.replay_library_prefs.custom_names.insert(id.clone(), name.clone());
+                    self.replay_library_prefs
+                        .custom_names
+                        .insert(id.clone(), name.clone());
                 }
                 if let Some(entry) = self.preview_session.replay_library.entry_mut(&id) {
                     if !name.is_empty() {
@@ -4801,11 +4814,9 @@ mod tests {
 
     /// Привязывает карту и подходящий ей реплей: история не должна их трогать.
     fn attach_real_preview(app: &mut SkinBuilderApp) {
-        let map = BeatmapDocument::parse(
-            MAP.as_bytes(),
-            PathBuf::from("album").join("fixture.osu"),
-        )
-        .expect("fixture map");
+        let map =
+            BeatmapDocument::parse(MAP.as_bytes(), PathBuf::from("album").join("fixture.osu"))
+                .expect("fixture map");
         let md5 = map.md5.clone();
         app.preview_session.set_map_set(BeatmapSetDocument {
             root: PathBuf::from("album"),
@@ -4843,8 +4854,15 @@ mod tests {
     }
 
     /// Всё, что не является выбором/источниками и не должно меняться от undo/redo.
-    fn preserved_state(app: &SkinBuilderApp) -> (String, String, PreviewMode, f64, bool, f64, f32, f32, bool) {
-        let map = app.preview_session.current_map().expect("карта").md5.clone();
+    fn preserved_state(
+        app: &SkinBuilderApp,
+    ) -> (String, String, PreviewMode, f64, bool, f64, f32, f32, bool) {
+        let map = app
+            .preview_session
+            .current_map()
+            .expect("карта")
+            .md5
+            .clone();
         let replay = app
             .preview_session
             .replay
@@ -4875,18 +4893,30 @@ mod tests {
         app.select_source(&context, "hitcircle", Some(1));
         app.select_source(&context, "hitcircle", Some(1));
         assert_eq!(app.project.selections.get("hitcircle"), Some(&1));
-        assert_eq!(app.history_undo.len(), 1, "повторный выбор не создаёт запись");
+        assert_eq!(
+            app.history_undo.len(),
+            1,
+            "повторный выбор не создаёт запись"
+        );
         assert!(app.history_redo.is_empty());
 
         app.undo_last(&context);
         assert_eq!(app.project.selections.get("hitcircle"), None);
         assert_eq!(app.history_redo.len(), 1);
-        assert_eq!(preserved_state(&app), preserved, "undo не меняет карту/реплей/настройки");
+        assert_eq!(
+            preserved_state(&app),
+            preserved,
+            "undo не меняет карту/реплей/настройки"
+        );
 
         app.redo_history(&context);
         assert_eq!(app.project.selections.get("hitcircle"), Some(&1));
         assert_eq!(app.history_undo.len(), 1);
-        assert_eq!(preserved_state(&app), preserved, "redo не меняет карту/реплей/настройки");
+        assert_eq!(
+            preserved_state(&app),
+            preserved,
+            "redo не меняет карту/реплей/настройки"
+        );
 
         // Массовое действие и его отмена/повтор.
         app.category = Category::Gameplay;
@@ -4907,14 +4937,18 @@ mod tests {
         assert_eq!(preserved_state(&app), preserved);
 
         app.apply_bulk(&context, BulkAction::Clear);
-        assert!(registry::elements_in(Category::Gameplay)
-            .all(|element| !app.project.selections.contains_key(element.id)));
+        assert!(
+            registry::elements_in(Category::Gameplay)
+                .all(|element| !app.project.selections.contains_key(element.id))
+        );
         app.undo_last(&context);
         assert_eq!(app.project.selections, after_bulk);
         assert_eq!(preserved_state(&app), preserved);
         app.redo_history(&context);
-        assert!(registry::elements_in(Category::Gameplay)
-            .all(|element| !app.project.selections.contains_key(element.id)));
+        assert!(
+            registry::elements_in(Category::Gameplay)
+                .all(|element| !app.project.selections.contains_key(element.id))
+        );
         assert_eq!(preserved_state(&app), preserved);
     }
 
@@ -4930,17 +4964,29 @@ mod tests {
         app.remove_source_now(&context, 2);
         assert_eq!(app.project.sources.len(), 1);
         assert!(!app.project.selections.contains_key("hitcircle"));
-        assert_eq!(preserved_state(&app), preserved, "удаление источника не трогает карту/реплей");
+        assert_eq!(
+            preserved_state(&app),
+            preserved,
+            "удаление источника не трогает карту/реплей"
+        );
 
         app.undo_last(&context);
         assert_eq!(app.project.sources.len(), 2);
         assert_eq!(app.project.selections, selections);
-        assert_eq!(preserved_state(&app), preserved, "undo удаления не трогает карту/реплей");
+        assert_eq!(
+            preserved_state(&app),
+            preserved,
+            "undo удаления не трогает карту/реплей"
+        );
 
         app.redo_history(&context);
         assert_eq!(app.project.sources.len(), 1);
         assert!(!app.project.selections.contains_key("hitcircle"));
-        assert_eq!(preserved_state(&app), preserved, "redo удаления не трогает карту/реплей");
+        assert_eq!(
+            preserved_state(&app),
+            preserved,
+            "redo удаления не трогает карту/реплей"
+        );
 
         app.undo_last(&context);
         assert_eq!(app.project.sources.len(), 2);

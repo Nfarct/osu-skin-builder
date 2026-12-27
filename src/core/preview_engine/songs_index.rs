@@ -6,8 +6,7 @@
 
 use std::{
     collections::BTreeMap,
-    fs,
-    io,
+    fs, io,
     path::{Path, PathBuf},
 };
 
@@ -52,10 +51,9 @@ pub fn build_songs_index(root: &Path) -> SongsIndex {
         ..Default::default()
     };
     if !root.is_dir() {
-        index.errors.push(format!(
-            "Папка osu! Songs не найдена: {}",
-            root.display()
-        ));
+        index
+            .errors
+            .push(format!("Папка osu! Songs не найдена: {}", root.display()));
         return index;
     }
     let mut paths = Vec::new();
@@ -109,7 +107,10 @@ fn collect_osu_files(
     if depth > MAX_DEPTH {
         record_error(
             errors,
-            format!("{}: превышена глубина вложенности папок", directory.display()),
+            format!(
+                "{}: превышена глубина вложенности папок",
+                directory.display()
+            ),
         );
         return;
     }

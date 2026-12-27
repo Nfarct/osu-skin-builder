@@ -376,9 +376,10 @@ impl Capture {
             0 => self.stage = 200,
             200 => {
                 app.intro.disable();
-                let path = self.real_map.clone().expect(
-                    "сценарий real_map требует OSB_CAPTURE_MAP=/путь/к/карте.osu|.osz",
-                );
+                let path = self
+                    .real_map
+                    .clone()
+                    .expect("сценарий real_map требует OSB_CAPTURE_MAP=/путь/к/карте.osu|.osz");
                 app.preview_tab = PreviewTab::Gameplay;
                 app.spawn_map(path);
                 self.stage = 201;
@@ -429,9 +430,8 @@ impl Capture {
                             match app.preview_session.set_replay(replay) {
                                 Ok(()) => {
                                     self.real_replay_bound = true;
-                                    self.notes.push(format!(
-                                        "Реплей {info}: привязан по точному MD5."
-                                    ));
+                                    self.notes
+                                        .push(format!("Реплей {info}: привязан по точному MD5."));
                                 }
                                 Err(reason) => {
                                     self.notes.push(format!(
@@ -876,7 +876,10 @@ impl Capture {
                 let scene_layer = context
                     .layer_id_at(context.screen_rect().center())
                     .expect("hit-test не находит сцену предпросмотра");
-                assert_eq!(scene_layer, layer, "сцена и панели должны жить в одном слое окна");
+                assert_eq!(
+                    scene_layer, layer,
+                    "сцена и панели должны жить в одном слое окна"
+                );
                 self.notes.push(
                     "Hit-test после серии масштабов: кнопка категории Spinner и сцена предпросмотра разрешаются hit-test'ом в пересчитанных координатах."
                         .into(),
@@ -907,9 +910,7 @@ impl Capture {
         self.responsive_index = index;
         let (width, height) = RESPONSIVE_SIZES[index];
         if step % 2 == 0 {
-            context.send_viewport_cmd(ViewportCommand::InnerSize(egui::Vec2::new(
-                width, height,
-            )));
+            context.send_viewport_cmd(ViewportCommand::InnerSize(egui::Vec2::new(width, height)));
             self.wait(0.55);
             self.stage += 1;
             return;
@@ -1010,8 +1011,8 @@ impl Capture {
         let (width, height) = if self.scenario == Scenario::Resize && label == "resized" {
             (1600.0, 900.0)
         } else if self.scenario == Scenario::Responsive {
-            let (width, height) = RESPONSIVE_SIZES
-                [self.responsive_index.min(RESPONSIVE_SIZES.len() - 1)];
+            let (width, height) =
+                RESPONSIVE_SIZES[self.responsive_index.min(RESPONSIVE_SIZES.len() - 1)];
             (width, height)
         } else {
             (

@@ -26,6 +26,7 @@ use super::{
     intro::Intro,
     motion::{Easing, Motion, timing},
     preview::{self, Playback},
+    preview_audio::PreviewAudio,
     preview_session::PreviewSession,
     scale::{self, UiScale},
     settings::UiSettings,
@@ -55,6 +56,7 @@ pub struct SkinBuilderApp {
     ui_scale: UiScale,
     playback: Playback,
     preview_session: PreviewSession,
+    preview_audio: PreviewAudio,
     replay_library_open: bool,
     replay_library_query: String,
     replay_library_prefs: ReplayLibraryPrefs,
@@ -374,6 +376,7 @@ impl SkinBuilderApp {
                     .join("cache");
                 cache
             }),
+            preview_audio: PreviewAudio::default(),
             replay_library_open: false,
             replay_library_query: String::new(),
             replay_library_prefs: ReplayLibraryPrefs::default(),
@@ -2291,6 +2294,12 @@ impl SkinBuilderApp {
                         if play.clicked() {
                             match self.audio.toggle(&path) {
                                 Ok(playing) => {
+                                    if playing {
+                                        // Звук элемента скина и аудио карты не должны
+                                        // звучать одновременно: ставим карту на паузу.
+                                        self.preview_session.state.playing = false;
+                                        self.preview_audio.pause();
+                                    }
                                     self.status = if playing {
                                         format!("Воспроизведение: {}", element.label)
                                     } else {
@@ -2452,13 +2461,41 @@ impl SkinBuilderApp {
                     timing::PANEL,
                     Easing::EaseOutCubic,
                 );
-                if self.preview_session.state.mode
-                    == osu_skin_builder::core::preview_engine::PreviewMode::Layout
-                {
+                let real_mode = self.preview_session.state.mode
+                    != osu_skin_builder::core::preview_engine::PreviewMode::Layout;
+                if !real_mode {
                     self.playback
                         .advance(context, self.project.preview.playback_speed);
                 } else {
                     self.preview_session.advance(context);
+                }
+                // Аудио карты звучит только в реальном предпросмотре на вкладке
+                // Gameplay. Позиция и скорость берутся из часов сессии, поэтому
+                // seek, пауза, DT/HT/NC и смена реплея не рассинхронизируют звук.
+                let audio_on = real_mode && self.preview_tab == PreviewTab::Gameplay;
+                let audio_path = audio_on
+                    .then(|| self.preview_session.audio_path())
+                    .flatten();
+                let should_play = audio_on && self.preview_session.state.playing;
+                if should_play && audio_path.is_some() && self.audio.is_active() {
+                    self.audio.stop();
+                }
+                let audio_pending = self.preview_audio.sync(
+                    audio_path.as_deref(),
+                    if audio_on {
+                        self.preview_session.audio_position_ms()
+                    } else {
+                        0.0
+                    },
+                    if audio_on {
+                        self.preview_session.audio_speed()
+                    } else {
+                        1.0
+                    },
+                    should_play,
+                );
+                if audio_pending {
+                    context.request_repaint_after(std::time::Duration::from_millis(25));
                 }
                 let scene_rect = ui.available_rect_before_wrap();
                 ui.allocate_rect(scene_rect, Sense::hover());
@@ -3050,11 +3087,24 @@ impl SkinBuilderApp {
                     ui.horizontal(|ui| {
                         let duration = self.preview_session.duration();
                         let mut time = self.preview_session.state.time as f32;
+                        let audio_error = self.preview_audio.error().map(str::to_owned);
+                        let audio_hint = match &audio_error {
+                            Some(error) => error.clone(),
+                            None => match self.preview_session.audio_path() {
+                                Some(path) => format!("Аудио: {}", path.display()),
+                                None => "У карты не указан AudioFilename".into(),
+                            },
+                        };
                         ui.label(
                             RichText::new(format!("{:.2} s", time / 1000.0))
                                 .font(theme::mono_font(10.5))
-                                .color(theme::TEXT_SECONDARY),
-                        );
+                                .color(if audio_error.is_some() {
+                                    theme::WARNING
+                                } else {
+                                    theme::TEXT_SECONDARY
+                                }),
+                        )
+                        .on_hover_text(audio_hint);
                         let width = (ui.available_width() - 100.0).max(80.0);
                         ui.allocate_ui_with_layout(
                             Vec2::new(width, 28.0),

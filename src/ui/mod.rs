@@ -4,6 +4,7 @@ mod icons;
 mod intro;
 mod motion;
 mod preview;
+mod preview_audio;
 mod preview_session;
 mod scale;
 mod settings;

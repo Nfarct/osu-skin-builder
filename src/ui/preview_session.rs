@@ -223,6 +223,24 @@ impl PreviewSession {
         let relative = map.background_file.as_ref()?;
         Some(map.directory().unwrap_or(Path::new("")).join(relative))
     }
+
+    /// Абсолютный путь к аудиофайлу карты (AudioFilename относительно папки набора).
+    pub fn audio_path(&self) -> Option<PathBuf> {
+        let map = self.current_map()?;
+        let relative = map.audio_file.as_ref()?;
+        Some(map.directory().unwrap_or(Path::new("")).join(relative))
+    }
+
+    /// Позиция на таймлайне карты для синхронизации аудио: `t * rate`.
+    /// Скорость модов (DT/NC/HT) учитывается ровно один раз, как и в сцене.
+    pub fn audio_position_ms(&self) -> f64 {
+        self.state.time * self.replay_rate()
+    }
+
+    /// Скорость воспроизведения аудио с учётом демо-скорости и модов.
+    pub fn audio_speed(&self) -> f32 {
+        (self.state.speed.clamp(0.1, 4.0) * self.replay_rate()) as f32
+    }
 }
 
 #[cfg(test)]
@@ -231,13 +249,17 @@ mod tests {
 
     use super::*;
 
-    const MAP: &str = "osu file format v14\n[Difficulty]\nApproachRate:5\n[HitObjects]\n256,192,1000,1,0\n";
+    const MAP: &str = "osu file format v14\n[General]\nAudioFilename: song.mp3\n[Difficulty]\nApproachRate:5\n[HitObjects]\n256,192,1000,1,0\n";
 
     fn session() -> PreviewSession {
-        let map = BeatmapDocument::parse(MAP.as_bytes(), PathBuf::from("fixture.osu")).unwrap();
+        let map = BeatmapDocument::parse(
+            MAP.as_bytes(),
+            PathBuf::from("album").join("fixture.osu"),
+        )
+        .unwrap();
         let mut session = PreviewSession::new(PathBuf::from("cache"));
         session.set_map_set(BeatmapSetDocument {
-            root: PathBuf::from("."),
+            root: PathBuf::from("album"),
             maps: vec![map],
         });
         session
@@ -366,5 +388,45 @@ mod tests {
             .unwrap_err();
         assert!(error.contains("osu!mania"), "{error}");
         assert!(!session.replay_manual);
+    }
+
+    #[test]
+    fn audio_position_and_speed_follow_map_timeline_once() {
+        let mut session = session();
+        session.set_mode(PreviewMode::Map);
+        session.seek(1000.0);
+        session.state.speed = 0.5;
+        assert_eq!(session.audio_position_ms(), 1000.0);
+        assert_eq!(session.audio_speed(), 0.5);
+        let expected_audio = session
+            .map_set
+            .as_ref()
+            .expect("набор карт")
+            .root
+            .join("song.mp3");
+        assert_eq!(session.audio_path(), Some(expected_audio));
+
+        // DT: позиция на таймлайне карты в 1.5 раза дальше, аудио играет в 1.5×
+        // быстрее демо-скорости, но скорость не удваивается.
+        let md5 = session.current_map().unwrap().md5.clone();
+        session
+            .set_replay(replay(&md5, 0, 64, 5000.0))
+            .unwrap();
+        assert_eq!(session.audio_position_ms(), 1500.0);
+        assert_eq!(session.audio_speed(), 0.75);
+
+        // HT: 0.75×, с демо-скоростью 0.5 → 0.375×.
+        session
+            .set_replay(replay(&md5, 0, 256, 5000.0))
+            .unwrap();
+        assert_eq!(session.audio_position_ms(), 750.0);
+        assert_eq!(session.audio_speed(), 0.375);
+
+        // В макете аудио карты не должно играть: позиция не масштабируется модами.
+        session.state.speed = 1.0;
+        session.set_mode(PreviewMode::Layout);
+        assert_eq!(session.replay_rate(), 1.0);
+        assert_eq!(session.audio_position_ms(), 1000.0);
+        assert_eq!(session.audio_speed(), 1.0);
     }
 }

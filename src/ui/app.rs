@@ -61,6 +61,8 @@ pub struct SkinBuilderApp {
     replay_library_prefs_path: PathBuf,
     renaming_replay: Option<(String, String)>,
     relocating_replay: Option<(String, PathBuf)>,
+    history_undo: Vec<HistoryEntry>,
+    history_redo: Vec<HistoryEntry>,
     settings: UiSettings,
     settings_path: PathBuf,
     settings_open: bool,
@@ -143,15 +145,36 @@ struct AppDialog {
     severity: Severity,
 }
 
+/// Снимок изменяемого пользователем состояния проекта.
+/// Настройки предпросмотра, карта, реплей и настройки окна сюда не входят.
 #[derive(Clone)]
-enum UndoOperation {
-    Selections(std::collections::BTreeMap<String, u64>),
-    Source {
-        source: Box<osu_skin_builder::core::model::ImportedSkin>,
-        index: usize,
-        selections: std::collections::BTreeMap<String, u64>,
-        active_skin: Option<u64>,
-    },
+struct ProjectState {
+    selections: std::collections::BTreeMap<String, u64>,
+    sources: Vec<osu_skin_builder::core::model::ImportedSkin>,
+    active_skin: Option<u64>,
+}
+
+impl ProjectState {
+    fn equivalent(&self, other: &Self) -> bool {
+        self.selections == other.selections
+            && self.active_skin == other.active_skin
+            && self.sources.len() == other.sources.len()
+            && self
+                .sources
+                .iter()
+                .zip(&other.sources)
+                .all(|(a, b)| a.id == b.id)
+    }
+}
+
+#[derive(Clone)]
+struct HistoryEntry {
+    label: &'static str,
+    before: ProjectState,
+    after: ProjectState,
+    /// Менялся ли список скинов (удаление источника). Для обычного выбора
+    /// источники не перезаписываются, чтобы отмена не откатывала импорт.
+    sources_changed: bool,
 }
 
 #[derive(Clone)]
@@ -161,8 +184,10 @@ struct Toast {
     detail: String,
     severity: Severity,
     expires: f64,
-    undo: Option<UndoOperation>,
+    undo: Option<HistoryEntry>,
 }
+
+const HISTORY_LIMIT: usize = 100;
 
 #[derive(Clone, Copy)]
 enum BulkAction {
@@ -359,6 +384,8 @@ impl SkinBuilderApp {
                 .join("replay-library.json"),
             renaming_replay: None,
             relocating_replay: None,
+            history_undo: Vec::new(),
+            history_redo: Vec::new(),
             settings: UiSettings::default(),
             settings_path: UiSettings::path(),
             settings_open: false,
@@ -448,6 +475,8 @@ impl SkinBuilderApp {
                         self.next_source_id = project.next_source_id();
                         self.active_skin = project.sources.first().map(|source| source.id);
                         self.project = project;
+                        self.history_undo.clear();
+                        self.history_redo.clear();
                         self.selection_changed();
                         self.project_path = Some(path.clone());
                         self.textures.clear();
@@ -792,6 +821,19 @@ impl SkinBuilderApp {
         }
         if zoom_in || zoom_out || zoom_reset {
             self.save_settings(context);
+        }
+        // Ctrl+Shift+Z / Ctrl+Y — повтор, Ctrl+Z — отмена. Работает только для
+        // выбора и массовых действий; карта, реплей и настройки не меняются.
+        let redo_key = context.input_mut(|input| {
+            input.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::Z)
+                || input.consume_key(egui::Modifiers::CTRL, egui::Key::Y)
+        });
+        let undo_key =
+            context.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::Z));
+        if redo_key {
+            self.redo_history(context);
+        } else if undo_key {
+            self.undo_last(context);
         }
     }
 
@@ -1171,9 +1213,8 @@ impl SkinBuilderApp {
             self.closing_sources.remove(&id);
             return;
         };
+        let before = self.snapshot();
         let source = self.project.sources.remove(index);
-        let selections = self.project.selections.clone();
-        let active_skin = self.active_skin;
         self.project.selections.retain(|_, source| *source != id);
         self.selection_changed();
         if self.active_skin == Some(id) {
@@ -1194,13 +1235,9 @@ impl SkinBuilderApp {
             "Скин убран",
             format!("«{}» · можно отменить", source.name),
         );
+        let entry = self.record_history("удаление скина", before);
         if let Some(toast) = self.toasts.last_mut() {
-            toast.undo = Some(UndoOperation::Source {
-                source: Box::new(source),
-                index,
-                selections,
-                active_skin,
-            });
+            toast.undo = entry;
             toast.expires += 3.0;
         }
     }
@@ -1711,7 +1748,7 @@ impl SkinBuilderApp {
     }
 
     fn apply_bulk(&mut self, context: &egui::Context, action: BulkAction) {
-        let previous = self.project.selections.clone();
+        let before = self.snapshot();
         let (count, title, detail) = match action {
             BulkAction::TakeAll(source) => {
                 let count = registry::take_all(&mut self.project, self.category, source);
@@ -1763,8 +1800,9 @@ impl SkinBuilderApp {
         }
         self.status = detail.clone();
         self.push_toast(context, Severity::Info, title, detail);
+        let entry = self.record_history(title, before);
         if let Some(toast) = self.toasts.last_mut() {
-            toast.undo = Some(UndoOperation::Selections(previous));
+            toast.undo = entry;
             toast.expires += 3.0;
         }
     }
@@ -1827,6 +1865,81 @@ impl SkinBuilderApp {
     fn selection_changed(&mut self) {
         self.selection_version = self.selection_version.wrapping_add(1);
         self.element_cache = None;
+    }
+
+    fn snapshot(&self) -> ProjectState {
+        ProjectState {
+            selections: self.project.selections.clone(),
+            sources: self.project.sources.clone(),
+            active_skin: self.active_skin,
+        }
+    }
+
+    /// Запоминает изменение выбора/источников для Ctrl+Z / Ctrl+Shift+Z.
+    /// Карта, реплей, настройки окна и предпросмотра не затрагиваются.
+    fn record_history(&mut self, label: &'static str, before: ProjectState) -> Option<HistoryEntry> {
+        let after = self.snapshot();
+        if before.equivalent(&after) {
+            return None;
+        }
+        let sources_changed = before.sources.len() != after.sources.len();
+        let entry = HistoryEntry {
+            label,
+            before,
+            after,
+            sources_changed,
+        };
+        self.history_undo.push(entry.clone());
+        if self.history_undo.len() > HISTORY_LIMIT {
+            self.history_undo.remove(0);
+        }
+        self.history_redo.clear();
+        Some(entry)
+    }
+
+    fn restore_state(&mut self, context: &egui::Context, state: &ProjectState, sources: bool) {
+        if sources {
+            self.project.sources = state.sources.clone();
+        }
+        registry::restore_selections(&mut self.project, state.selections.clone());
+        self.active_skin = state.active_skin;
+        self.closing_sources.clear();
+        self.collapsing_cards.clear();
+        self.selection_changed();
+        self.audio.stop();
+        self.textures.clear();
+        for element in registry::elements_in(self.category) {
+            self.motion
+                .restart(context, Id::new(("card_flash", element.id)));
+        }
+        context.request_repaint();
+    }
+
+    fn undo_history(&mut self, context: &egui::Context, entry: HistoryEntry) {
+        self.restore_state(context, &entry.before, entry.sources_changed);
+        self.status = format!("Отменено: {}.", entry.label);
+        self.history_redo.push(entry);
+        if self.history_redo.len() > HISTORY_LIMIT {
+            self.history_redo.remove(0);
+        }
+    }
+
+    fn redo_history(&mut self, context: &egui::Context) {
+        let Some(entry) = self.history_redo.pop() else {
+            self.status = "Повторять нечего.".into();
+            return;
+        };
+        self.restore_state(context, &entry.after, entry.sources_changed);
+        self.status = format!("Повторено: {}.", entry.label);
+        self.history_undo.push(entry);
+    }
+
+    fn undo_last(&mut self, context: &egui::Context) {
+        let Some(entry) = self.history_undo.pop() else {
+            self.status = "Отменять нечего.".into();
+            return;
+        };
+        self.undo_history(context, entry);
     }
 
     fn filtered_elements(&mut self, category: Category) -> Vec<&'static KnownElement> {
@@ -2300,6 +2413,7 @@ impl SkinBuilderApp {
         element_id: &'static str,
         choice: Option<u64>,
     ) {
+        let before = self.snapshot();
         if registry::element_by_id(element_id)
             .is_some_and(|element| element.asset_kind == AssetKind::Audio)
         {
@@ -2311,6 +2425,7 @@ impl SkinBuilderApp {
                 .restart(context, Id::new(("collapse_card", element_id)));
         }
         self.project.select(element_id, choice);
+        self.record_history("выбор источника", before);
         self.selection_changed();
         self.motion
             .restart(context, Id::new(("card_flash", element_id)));
@@ -4084,40 +4199,17 @@ impl SkinBuilderApp {
     }
 
     fn undo_toast(&mut self, context: &egui::Context, id: u64) {
-        let operation = self
+        let entry = self
             .toasts
             .iter()
             .find(|toast| toast.id == id)
             .and_then(|toast| toast.undo.clone());
-        let Some(operation) = operation else {
+        let Some(entry) = entry else {
             return;
         };
-        match operation {
-            UndoOperation::Selections(selections) => {
-                registry::restore_selections(&mut self.project, selections);
-            }
-            UndoOperation::Source {
-                source,
-                index,
-                selections,
-                active_skin,
-            } => {
-                self.project
-                    .sources
-                    .insert(index.min(self.project.sources.len()), *source);
-                registry::restore_selections(&mut self.project, selections);
-                self.active_skin = active_skin;
-                self.textures.clear();
-            }
-        }
-        self.selection_changed();
-        self.audio.stop();
+        self.undo_history(context, entry);
         self.toasts.retain(|toast| toast.id != id);
         self.status = "Действие отменено.".into();
-        for element in registry::elements_in(self.category) {
-            self.motion
-                .restart(context, Id::new(("card_flash", element.id)));
-        }
         context.request_repaint();
     }
 }

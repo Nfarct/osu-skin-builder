@@ -22,9 +22,19 @@ impl UiScale {
     }
 
     pub fn set_immediate(&mut self, value: f32) {
-        self.applied = normalize(value);
+        let value = normalize(value);
+        let changed = (self.applied - value).abs() > f32::EPSILON;
+        self.applied = value;
         self.pending = None;
-        self.dirty = true;
+        self.dirty |= changed;
+    }
+
+    pub fn applied(&self) -> f32 {
+        self.applied
+    }
+
+    pub fn is_pending(&self) -> bool {
+        self.pending.is_some()
     }
 
     pub fn request(&mut self, value: f32) {
@@ -42,7 +52,12 @@ impl UiScale {
     }
 
     fn request_at(&mut self, value: f32, now: Instant) {
-        self.pending = Some((normalize(value), now));
+        let target = normalize(value);
+        if (self.applied - target).abs() <= f32::EPSILON {
+            self.pending = None;
+            return;
+        }
+        self.pending = Some((target, now));
     }
 
     fn poll_at(&mut self, now: Instant) -> Option<f32> {
@@ -125,6 +140,28 @@ mod tests {
         scale.set_immediate(0.8);
         assert_eq!(scale.poll_at(now + Duration::from_millis(100)), Some(0.8));
         assert_eq!(scale.poll_at(now + Duration::from_millis(200)), None);
+    }
+
+    #[test]
+    fn setting_the_applied_value_again_does_not_mark_dirty() {
+        let now = Instant::now();
+        let mut scale = UiScale::new(1.0);
+        let _ = scale.poll_at(now);
+        scale.set_immediate(1.0);
+        assert_eq!(scale.poll_at(now + Duration::from_millis(16)), None);
+    }
+
+    #[test]
+    fn request_back_to_applied_value_cancels_pending_work() {
+        let now = Instant::now();
+        let mut scale = UiScale::new(1.0);
+        let _ = scale.poll_at(now);
+        scale.request_at(1.5, now);
+        assert!(scale.is_pending());
+        scale.request_at(1.0, now + Duration::from_millis(30));
+        assert!(!scale.is_pending());
+        assert_eq!(scale.poll_at(now + Duration::from_millis(400)), None);
+        assert_eq!(scale.applied(), 1.0);
     }
 
     #[test]

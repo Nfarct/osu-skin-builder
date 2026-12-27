@@ -71,20 +71,35 @@ impl PreviewSession {
         self.last_frame = None;
     }
 
-    pub fn set_replay(&mut self, replay: ReplayTrack) -> bool {
-        if self
-            .current_map()
-            .is_none_or(|map| !map.md5.eq_ignore_ascii_case(&replay.metadata.beatmap_md5))
-        {
-            return false;
+    pub fn set_replay(&mut self, replay: ReplayTrack) -> Result<(), String> {
+        let Some(map) = self.current_map() else {
+            return Err(
+                "Карта не выбрана: сначала откройте .osu или .osz, затем реплей.".into(),
+            );
+        };
+        use osu_skin_builder::core::preview_engine::{ReplayCompatibility, replay_compatibility};
+        match replay_compatibility(map, &replay) {
+            ReplayCompatibility::Compatible => {}
+            mismatch => {
+                let reason = mismatch.reason().unwrap_or_default();
+                return Err(format!(
+                    "Реплей не подходит к карте: {reason}\n\nРеплей не привязан. \
+                     Можно продолжить просмотр карты без реплея — выберите режим «Карта»."
+                ));
+            }
         }
+        // Смена реплея не перезапускает карту: время сохраняется и только
+        // ограничивается длительностью выбранного реплея. Воспроизведение не сбрасывается.
         self.replay_generation = self.replay_generation.wrapping_add(1);
         self.replay = Some(replay);
         self.state.mode = PreviewMode::Replay;
-        self.state.time = 0.0;
-        self.state.playing = false;
+        let duration = self.duration();
+        self.state.seek(self.state.time, duration);
+        if self.state.playing && self.state.time >= duration {
+            self.state.playing = false;
+        }
         self.last_frame = None;
-        true
+        Ok(())
     }
 
     pub fn set_mode(&mut self, mode: PreviewMode) {
@@ -93,21 +108,41 @@ impl PreviewSession {
         {
             return;
         }
+        if self.state.mode == mode {
+            return;
+        }
         self.state.mode = mode;
-        self.state.time = 0.0;
+        let duration = self.duration();
+        self.state.seek(self.state.time, duration);
         self.last_frame = None;
     }
 
-    pub fn duration(&self) -> f64 {
-        let map_end = self
-            .current_map()
+    fn map_end_ms(&self) -> f64 {
+        self.current_map()
             .and_then(|map| map.hit_objects.last())
-            .map_or(0.0, |object| object.end_time + 1000.0);
+            .map_or(0.0, |object| object.end_time + 1000.0)
+    }
+
+    /// Скорость карты от модов привязанного реплея (1.0 без реплея).
+    pub fn replay_rate(&self) -> f64 {
+        if self.state.mode != PreviewMode::Replay {
+            return 1.0;
+        }
+        self.replay
+            .as_ref()
+            .map_or(1.0, |track| {
+                osu_skin_builder::core::preview_engine::replay_rate(track.metadata.mods)
+            })
+    }
+
+    pub fn duration(&self) -> f64 {
+        let map_end = self.map_end_ms();
         match self.state.mode {
             PreviewMode::Layout => 6000.0,
             PreviewMode::Map => map_end,
             PreviewMode::Replay => {
-                map_end.max(self.replay.as_ref().map_or(0.0, ReplayTrack::duration))
+                let map_scaled = map_end / self.replay_rate();
+                map_scaled.max(self.replay.as_ref().map_or(0.0, ReplayTrack::duration))
             }
         }
     }
@@ -160,5 +195,118 @@ impl PreviewSession {
         let map = self.current_map()?;
         let relative = map.background_file.as_ref()?;
         Some(map.directory().unwrap_or(Path::new("")).join(relative))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use osu_skin_builder::core::preview_engine::{ReplayFrame, ReplayMetadata};
+
+    use super::*;
+
+    const MAP: &str = "osu file format v14\n[Difficulty]\nApproachRate:5\n[HitObjects]\n256,192,1000,1,0\n";
+
+    fn session() -> PreviewSession {
+        let map = BeatmapDocument::parse(MAP.as_bytes(), PathBuf::from("fixture.osu")).unwrap();
+        let mut session = PreviewSession::new(PathBuf::from("cache"));
+        session.set_map_set(BeatmapSetDocument {
+            root: PathBuf::from("."),
+            maps: vec![map],
+        });
+        session
+    }
+
+    fn replay(md5: &str, mode: u8, mods: u32, last_frame: f64) -> ReplayTrack {
+        ReplayTrack {
+            metadata: ReplayMetadata {
+                game_mode: mode,
+                beatmap_md5: md5.into(),
+                mods,
+                ..Default::default()
+            },
+            frames: vec![
+                ReplayFrame {
+                    time: 0.0,
+                    position: [0.0, 0.0],
+                    keys: 1,
+                },
+                ReplayFrame {
+                    time: last_frame,
+                    position: [100.0, 100.0],
+                    keys: 0,
+                },
+            ],
+            rng_seed: None,
+        }
+    }
+
+    #[test]
+    fn changing_replay_or_mode_keeps_time_and_playback() {
+        let mut session = session();
+        session.set_mode(PreviewMode::Map);
+        session.state.playing = true;
+        session.seek(800.0);
+        let md5 = session.current_map().unwrap().md5.clone();
+        assert!(session.set_replay(replay(&md5, 0, 0, 5000.0)).is_ok());
+        assert_eq!(session.state.mode, PreviewMode::Replay);
+        assert_eq!(session.state.time, 800.0);
+        assert!(session.state.playing, "смена реплея не ставит на паузу");
+
+        // Переключение режима не сбрасывает время и не останавливает карту.
+        session.set_mode(PreviewMode::Map);
+        assert_eq!(session.state.time, 800.0);
+        session.set_mode(PreviewMode::Replay);
+        assert_eq!(session.state.time, 800.0);
+
+        // Время предыдущего реплея (1700) сохраняется, если новый реплей это позволяет.
+        session.seek(1700.0);
+        session.set_replay(replay(&md5, 0, 0, 5000.0)).unwrap();
+        assert_eq!(session.state.time, 1700.0);
+    }
+
+    #[test]
+    fn new_replay_clamps_time_to_its_duration_and_mods_rate() {
+        let mut session = session();
+        let md5 = session.current_map().unwrap().md5.clone();
+        session.set_mode(PreviewMode::Map);
+        session.seek(1800.0);
+        // Карта заканчивается на 2000 мс; при DT (1.5x) это ~1333.3 мс реального времени.
+        session.set_replay(replay(&md5, 0, 64, 1500.0)).unwrap();
+        assert!((session.duration() - 1500.0).abs() < 1e-6);
+        assert!((session.state.time - 1500.0).abs() < 1e-6);
+        assert_eq!(session.replay_rate(), 1.5);
+
+        session.seek(1400.0);
+        session.set_replay(replay(&md5, 0, 0, 5000.0)).unwrap();
+        assert_eq!(session.state.time, 1400.0);
+        assert_eq!(session.replay_rate(), 1.0);
+
+        // HT растягивает карту: 2000 / 0.75 = 2666.7 мс.
+        session.set_replay(replay(&md5, 0, 256, 1000.0)).unwrap();
+        assert!((session.duration() - 2000.0 / 0.75).abs() < 1e-6);
+        assert_eq!(session.state.time, 1400.0);
+    }
+
+    #[test]
+    fn incompatible_replay_is_rejected_without_changing_state() {
+        let mut session = session();
+        session.set_mode(PreviewMode::Map);
+        session.seek(700.0);
+        let md5 = session.current_map().unwrap().md5.clone();
+        let error = session
+            .set_replay(replay("ffffffffffffffffffffffffffffffff", 0, 0, 5000.0))
+            .unwrap_err();
+        assert!(error.contains("MD5"), "{error}");
+        assert!(session.replay.is_none());
+        assert_eq!(session.state.mode, PreviewMode::Map);
+        assert_eq!(session.state.time, 700.0);
+
+        let error = session
+            .set_replay(replay(&md5, 2, 0, 5000.0))
+            .unwrap_err();
+        assert!(error.contains("osu!catch"), "{error}");
+        assert!(error.contains("без реплея"), "{error}");
+        assert!(session.replay.is_none());
+        assert_eq!(session.state.time, 700.0);
     }
 }

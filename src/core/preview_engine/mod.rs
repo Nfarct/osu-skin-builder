@@ -74,9 +74,82 @@ pub struct EvaluatedObject<'a> {
 
 #[derive(Debug)]
 pub struct EvaluatedScene<'a> {
+    /// Время воспроизведения (реальные миллисекунды от начала реплея/карты).
     pub time: f64,
+    /// Время на таймлайне карты: к `time` один раз применена скорость модов (DT/HT/NC).
+    pub map_time: f64,
+    /// Множитель скорости от модов: 1.5 для DT/NC, 0.75 для HT, иначе 1.0.
+    pub rate: f64,
     pub objects: Vec<EvaluatedObject<'a>>,
     pub cursor: Option<CursorSample>,
+}
+
+pub const MOD_DOUBLE_TIME: u32 = 64;
+pub const MOD_HALF_TIME: u32 = 256;
+pub const MOD_NIGHT_CORE: u32 = 512;
+
+/// Скорость карты от модов. DT и NC (который включает DT) дают 1.5, HT — 0.75.
+/// Биты DT и NC вместе не перемножаются: скорость учитывается ровно один раз.
+pub fn replay_rate(mods: u32) -> f64 {
+    if mods & (MOD_DOUBLE_TIME | MOD_NIGHT_CORE) != 0 {
+        1.5
+    } else if mods & MOD_HALF_TIME != 0 {
+        0.75
+    } else {
+        1.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReplayCompatibility {
+    Compatible,
+    NoMap,
+    BeatmapMismatch { expected: String, actual: String },
+    UnsupportedMode(u8),
+}
+
+impl ReplayCompatibility {
+    pub fn is_compatible(&self) -> bool {
+        matches!(self, Self::Compatible)
+    }
+
+    pub fn reason(&self) -> Option<String> {
+        match self {
+            Self::Compatible => None,
+            Self::NoMap => Some("Карта не выбрана: сначала откройте .osu или .osz.".into()),
+            Self::BeatmapMismatch { expected, actual } => Some(format!(
+                "MD5 карты не совпадает с реплеем: у карты {expected}, в реплее {actual}."
+            )),
+            Self::UnsupportedMode(mode) => Some(format!(
+                "Реплей записан в режиме {}, а поддерживается только osu!standard (mode 0).",
+                mode_name(*mode)
+            )),
+        }
+    }
+}
+
+fn mode_name(mode: u8) -> &'static str {
+    match mode {
+        1 => "osu!taiko",
+        2 => "osu!catch",
+        3 => "osu!mania",
+        _ => "неизвестный режим",
+    }
+}
+
+/// Проверяет, можно ли воспроизвести реплей на выбранной карте.
+/// Автосопоставление идёт только по точному MD5 и только для режима osu!standard.
+pub fn replay_compatibility(map: &BeatmapDocument, replay: &ReplayTrack) -> ReplayCompatibility {
+    if replay.metadata.game_mode != 0 {
+        return ReplayCompatibility::UnsupportedMode(replay.metadata.game_mode);
+    }
+    if !map.md5.eq_ignore_ascii_case(&replay.metadata.beatmap_md5) {
+        return ReplayCompatibility::BeatmapMismatch {
+            expected: map.md5.clone(),
+            actual: replay.metadata.beatmap_md5.clone(),
+        };
+    }
+    ReplayCompatibility::Compatible
 }
 
 pub fn evaluate_scene<'a>(
@@ -87,28 +160,35 @@ pub fn evaluate_scene<'a>(
     if state.mode == PreviewMode::Layout {
         return EvaluatedScene {
             time: state.time,
+            map_time: state.time,
+            rate: 1.0,
             objects: Vec::new(),
             cursor: None,
         };
     }
+    let compatible_replay = (state.mode == PreviewMode::Replay)
+        .then(|| replay.filter(|track| replay_compatibility(map, track).is_compatible()))
+        .flatten();
+    let rate = compatible_replay.map_or(1.0, |track| replay_rate(track.metadata.mods));
+    let map_time = state.time * rate;
     let preempt = approach_preempt(map.difficulty.approach_rate);
     let fade_in = preempt * 2.0 / 3.0;
     let objects = map
         .hit_objects
         .iter()
         .filter(|object| {
-            state.time >= object.start_time - preempt && state.time <= object.end_time + 180.0
+            map_time >= object.start_time - preempt && map_time <= object.end_time + 180.0
         })
         .map(|object| {
-            let age = state.time - object.start_time;
+            let age = map_time - object.start_time;
             let fade = ((age + preempt) / fade_in).clamp(0.0, 1.0) as f32;
-            let after = ((state.time - object.end_time) / 180.0).clamp(0.0, 1.0) as f32;
+            let after = ((map_time - object.end_time) / 180.0).clamp(0.0, 1.0) as f32;
             let alpha = fade * (1.0 - after);
             let (position, slider_progress) = match &object.kind {
                 HitObjectKind::Circle => (object.position, None),
                 HitObjectKind::Slider(slider) => (
-                    slider.position_at(object.start_time, state.time),
-                    Some(((state.time - object.start_time) / slider.duration).clamp(0.0, 1.0)),
+                    slider.position_at(object.start_time, map_time),
+                    Some(((map_time - object.start_time) / slider.duration).clamp(0.0, 1.0)),
                 ),
                 HitObjectKind::Spinner => ([256.0, 192.0], None),
             };
@@ -123,15 +203,13 @@ pub fn evaluate_scene<'a>(
             }
         })
         .collect();
-    let cursor = if state.mode == PreviewMode::Replay {
-        replay
-            .filter(|track| track.metadata.beatmap_md5.eq_ignore_ascii_case(&map.md5))
-            .and_then(|track| track.cursor_at(state.time))
-    } else {
-        None
-    };
+    // Кадры реплея уже записаны в реальном времени с учётом модов, поэтому
+    // курсор ищется по state.time, а не по map_time.
+    let cursor = compatible_replay.and_then(|track| track.cursor_at(state.time));
     EvaluatedScene {
         time: state.time,
+        map_time,
+        rate,
         objects,
         cursor,
     }
@@ -195,5 +273,91 @@ mod tests {
         state.advance(2000.0, 1000.0);
         assert_eq!(state.time, 1000.0);
         assert!(!state.playing);
+    }
+
+    fn replay(mods: u32, mode: u8, md5: &str) -> ReplayTrack {
+        ReplayTrack {
+            metadata: ReplayMetadata {
+                game_mode: mode,
+                beatmap_md5: md5.into(),
+                mods,
+                ..Default::default()
+            },
+            frames: vec![ReplayFrame {
+                time: 0.0,
+                position: [0.0, 0.0],
+                keys: 1,
+            }],
+            rng_seed: None,
+        }
+    }
+
+    #[test]
+    fn mods_rate_is_applied_once_for_dt_nc_and_ht() {
+        assert_eq!(replay_rate(0), 1.0);
+        assert_eq!(replay_rate(MOD_DOUBLE_TIME), 1.5);
+        assert_eq!(replay_rate(MOD_NIGHT_CORE), 1.5);
+        assert_eq!(replay_rate(MOD_DOUBLE_TIME | MOD_NIGHT_CORE), 1.5);
+        assert_eq!(replay_rate(MOD_HALF_TIME), 0.75);
+        assert_eq!(replay_rate(MOD_HALF_TIME | MOD_NIGHT_CORE), 1.5);
+
+        let map = map();
+        let track = replay(MOD_DOUBLE_TIME | MOD_NIGHT_CORE, 0, &map.md5);
+        let mut state = PlaybackState {
+            mode: PreviewMode::Replay,
+            time: 600.0,
+            ..Default::default()
+        };
+        let scene = evaluate_scene(&map, Some(&track), &state);
+        // 600 мс реального времени при DT — это 900 мс на таймлайне карты.
+        assert_eq!(scene.rate, 1.5);
+        assert_eq!(scene.time, 600.0);
+        assert_eq!(scene.map_time, 900.0);
+        let again = evaluate_scene(&map, Some(&track), &state);
+        assert_eq!(scene.objects[0].alpha, again.objects[0].alpha);
+        assert_eq!(scene.map_time, again.map_time);
+
+        state.time = 2000.0;
+        let scene = evaluate_scene(&map, Some(&track), &state);
+        assert_eq!(scene.map_time, 3000.0);
+
+        let slow = replay(MOD_HALF_TIME, 0, &map.md5);
+        state.time = 600.0;
+        let scene = evaluate_scene(&map, Some(&slow), &state);
+        assert_eq!(scene.rate, 0.75);
+        assert_eq!(scene.map_time, 450.0);
+    }
+
+    #[test]
+    fn incompatible_replay_is_rejected_with_specific_reason() {
+        let map = map();
+        let wrong_map = replay(0, 0, "ffffffffffffffffffffffffffffffff");
+        assert_eq!(
+            replay_compatibility(&map, &wrong_map),
+            ReplayCompatibility::BeatmapMismatch {
+                expected: map.md5.clone(),
+                actual: "ffffffffffffffffffffffffffffffff".into(),
+            }
+        );
+        assert!(replay_compatibility(&map, &wrong_map).reason().is_some());
+
+        let mania = replay(0, 3, &map.md5);
+        assert_eq!(
+            replay_compatibility(&map, &mania),
+            ReplayCompatibility::UnsupportedMode(3)
+        );
+        assert!(replay_compatibility(&map, &mania).reason().unwrap().contains("osu!mania"));
+
+        let mut state = PlaybackState {
+            mode: PreviewMode::Replay,
+            time: 500.0,
+            ..Default::default()
+        };
+        let scene = evaluate_scene(&map, Some(&mania), &state);
+        assert!(scene.cursor.is_none(), "несовместимый реплей не даёт курсор");
+        assert_eq!(scene.rate, 1.0);
+        state.mode = PreviewMode::Map;
+        let scene = evaluate_scene(&map, Some(&replay(0, 0, &map.md5)), &state);
+        assert!(scene.cursor.is_none(), "в режиме карты курсор реплея не рисуется");
     }
 }

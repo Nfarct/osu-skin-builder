@@ -424,8 +424,8 @@ impl Renderer<'_> {
                 }
             }
             if let HitObjectKind::Slider(_) = &evaluated.object.kind {
-                if scene.time >= evaluated.object.start_time
-                    && scene.time <= evaluated.object.end_time
+                if scene.map_time >= evaluated.object.start_time
+                    && scene.map_time <= evaluated.object.end_time
                 {
                     let ball = self.playfield(evaluated.position);
                     self.draw_animated(

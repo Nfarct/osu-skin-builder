@@ -414,16 +414,16 @@ impl SkinBuilderApp {
                     match result {
                         Ok(replay) => {
                             let player = replay.metadata.player_name.clone();
-                            if self.preview_session.set_replay(replay) {
-                                self.playback.playing = false;
-                                self.status =
-                                    format!("Реплей игрока {player} привязан по MD5 карты.");
-                            } else {
-                                self.show_error(
-                                    "Реплей не подходит к карте",
-                                    "MD5 реплея не совпадает с MD5 выбранного .osu. Выберите другую сложность или реплей.".into(),
-                                    context,
-                                );
+                            match self.preview_session.set_replay(replay) {
+                                Ok(()) => {
+                                    self.status = format!(
+                                        "Реплей игрока {player} привязан по MD5 карты."
+                                    );
+                                }
+                                Err(reason) => {
+                                    // Сессия не меняется: карта остаётся доступной без реплея.
+                                    self.show_error("Реплей не подходит к карте", reason, context);
+                                }
                             }
                         }
                         Err(error) => self.show_error("Не удалось открыть реплей", error, context),

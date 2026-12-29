@@ -796,21 +796,21 @@ impl Renderer<'_> {
                     );
                 }
             }
-            if self.project.preview.show_approach {
-                if let Some(scale) = evaluated.approach_scale {
-                    let approach_tint = with_alpha(
-                        colour(evaluated.object.combo_colour),
-                        evaluated.approach_alpha,
-                    );
-                    self.map_approach(
-                        self.playfield(map_point(
-                            evaluated.object.position[0] + offset[0],
-                            evaluated.object.position[1] + offset[1],
-                        )),
-                        radius * 2.0 * scale,
-                        approach_tint,
-                    );
-                }
+            if self.project.preview.show_approach
+                && let Some(scale) = evaluated.approach_scale
+            {
+                let approach_tint = with_alpha(
+                    colour(evaluated.object.combo_colour),
+                    evaluated.approach_alpha,
+                );
+                self.map_approach(
+                    self.playfield(map_point(
+                        evaluated.object.position[0] + offset[0],
+                        evaluated.object.position[1] + offset[1],
+                    )),
+                    radius * 2.0 * scale,
+                    approach_tint,
+                );
             }
         }
 
@@ -969,14 +969,13 @@ impl Renderer<'_> {
                     }
                     if matches!(evaluated.object.kind, HitObjectKind::Circle)
                         && self.project.preview.show_approach
+                        && let Some(scale) = evaluated.approach_scale
                     {
-                        if let Some(scale) = evaluated.approach_scale {
-                            let approach_tint = with_alpha(
-                                colour(evaluated.object.combo_colour),
-                                evaluated.approach_alpha,
-                            );
-                            self.map_approach(centre, radius * 2.0 * scale, approach_tint);
-                        }
+                        let approach_tint = with_alpha(
+                            colour(evaluated.object.combo_colour),
+                            evaluated.approach_alpha,
+                        );
+                        self.map_approach(centre, radius * 2.0 * scale, approach_tint);
                     }
                 }
                 HitObjectKind::Spinner => {

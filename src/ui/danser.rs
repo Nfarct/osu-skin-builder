@@ -117,7 +117,9 @@ pub fn render_danser_screenshot(
         )));
     }
 
-    let screenshot = danser_dir.join("screenshots").join(format!("{out_name}.png"));
+    let screenshot = danser_dir
+        .join("screenshots")
+        .join(format!("{out_name}.png"));
     if screenshot.is_file() {
         Ok(screenshot)
     } else {

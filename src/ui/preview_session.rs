@@ -99,6 +99,7 @@ impl PreviewSession {
 
     /// Ручная привязка из библиотеки: MD5 не проверяется, но режим реплея
     /// по-прежнему должен быть osu!standard. Время и воспроизведение сохраняются.
+    #[cfg(test)]
     pub fn set_replay_manual(&mut self, replay: ReplayTrack) -> Result<(), String> {
         self.bind_replay(replay, None, true)
     }
@@ -409,7 +410,7 @@ mod tests {
         assert!(error.contains("osu!catch"), "{error}");
         assert!(error.contains("без реплея"), "{error}");
         assert!(session.replay.is_none());
-        assert_eq!(session.replay_manual, false);
+        assert!(!session.replay_manual);
         assert_eq!(session.state.mode, PreviewMode::Map);
         assert_eq!(session.state.time, 700.0);
     }
@@ -420,7 +421,7 @@ mod tests {
         session.set_mode(PreviewMode::Map);
         session.seek(600.0);
         let md5 = session.current_map().unwrap().md5.clone();
-        assert!(session.replay_manual == false);
+        assert!(!session.replay_manual);
         session
             .set_replay_manual(replay("ffffffffffffffffffffffffffffffff", 0, 64, 5000.0))
             .unwrap();

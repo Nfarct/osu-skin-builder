@@ -275,12 +275,30 @@ impl SliderGlRenderer {
         let ndc_x = |x: f32| (x / width) * 2.0 - 1.0;
         let ndc_y = |y: f32| 1.0 - (y / height) * 2.0;
         let vertices: [f32; 24] = [
-            ndc_x(x0), ndc_y(y0), x0, y0,
-            ndc_x(x1), ndc_y(y0), x1, y0,
-            ndc_x(x1), ndc_y(y1), x1, y1,
-            ndc_x(x0), ndc_y(y0), x0, y0,
-            ndc_x(x1), ndc_y(y1), x1, y1,
-            ndc_x(x0), ndc_y(y1), x0, y1,
+            ndc_x(x0),
+            ndc_y(y0),
+            x0,
+            y0,
+            ndc_x(x1),
+            ndc_y(y0),
+            x1,
+            y0,
+            ndc_x(x1),
+            ndc_y(y1),
+            x1,
+            y1,
+            ndc_x(x0),
+            ndc_y(y0),
+            x0,
+            y0,
+            ndc_x(x1),
+            ndc_y(y1),
+            x1,
+            y1,
+            ndc_x(x0),
+            ndc_y(y1),
+            x0,
+            y1,
         ];
 
         unsafe {
@@ -401,11 +419,7 @@ unsafe fn compile_program(
     }
 }
 
-unsafe fn compile_shader(
-    gl: &glow::Context,
-    kind: u32,
-    src: &str,
-) -> Result<glow::Shader, String> {
+unsafe fn compile_shader(gl: &glow::Context, kind: u32, src: &str) -> Result<glow::Shader, String> {
     unsafe {
         let shader = gl.create_shader(kind).map_err(|e| e.to_string())?;
         gl.shader_source(shader, src);
@@ -500,7 +514,9 @@ mod tests {
         assert_eq!(simplified.first().copied(), Some(Pos2::new(0.0, 0.0)));
         assert_eq!(simplified.last().copied(), Some(Pos2::new(80.0, 80.0)));
         assert!(
-            simplified.iter().any(|p| p.distance(Pos2::new(80.0, 0.0)) < 0.01),
+            simplified
+                .iter()
+                .any(|p| p.distance(Pos2::new(80.0, 0.0)) < 0.01),
             "острый угол должен сохраняться"
         );
     }

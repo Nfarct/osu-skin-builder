@@ -33,6 +33,7 @@ pub(crate) const TITLE_DURATION: f32 = 0.24;
 pub(crate) const TITLE_SHIFT: f32 = 8.0;
 pub(crate) const HOLD_START: f32 = 1.02;
 pub(crate) const HOLD_END: f32 = 1.25;
+const _: () = assert!(HOLD_END - HOLD_START >= 0.22);
 /// Уход сцены: 1.25 → 1.65 с.
 pub(crate) const EXIT_DURATION: f32 = 0.40;
 pub(crate) const SPLASH_END: f32 = HOLD_END + EXIT_DURATION;
@@ -119,11 +120,7 @@ pub(crate) fn storyboard(time: f32, reduced: bool) -> Storyboard {
     let arc_p = ease_out_cubic(clamp01((time - ARC_START) / (ARC_END - ARC_START)));
     let arc_sweep_deg = TRAIL_SWEEP_DEG * arc_p;
     let tip_angle_deg = TRAIL_START_DEG + arc_sweep_deg;
-    let arc_alpha = if time >= ARC_START {
-        1.0
-    } else {
-        dot_in
-    };
+    let arc_alpha = if time >= ARC_START { 1.0 } else { dot_in };
 
     let brush_in = clamp01((time - ARC_START) / 0.06);
     let leave_p = clamp01((time - BRUSH_LEAVE_START) / (BRUSH_LEAVE_END - BRUSH_LEAVE_START));
@@ -159,8 +156,10 @@ pub(crate) fn storyboard(time: f32, reduced: bool) -> Storyboard {
 pub(crate) struct BrushPose {
     pub tip_angle_deg: f32,
     /// Радиус кончика в единицах радиуса кольца (1.0, пока кисть на дуге).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub tip_radius: f32,
     /// Направление ручки (касательная по часовой стрелке), градусы.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub axis_deg: f32,
     pub alpha: f32,
 }
@@ -237,14 +236,6 @@ impl Intro {
             done: false,
             reduced_motion,
         }
-    }
-
-    pub fn replay(&mut self, reduced_motion: bool) {
-        *self = Self::new(reduced_motion);
-    }
-
-    pub fn disable(&mut self) {
-        self.done = true;
     }
 
     pub fn set_reduced_motion(&mut self, reduced: bool) {
@@ -330,11 +321,7 @@ impl Intro {
 
         let elapsed = self.frozen_at.unwrap_or_else(|| self.elapsed());
         let reduced = self.reduced_motion;
-        let timeline_exit = if reduced {
-            REDUCED_HOLD_END
-        } else {
-            HOLD_END
-        };
+        let timeline_exit = if reduced { REDUCED_HOLD_END } else { HOLD_END };
         let timeline_holder = elapsed >= timeline_exit;
         if self.exiting_at.is_none() && can_leave && timeline_holder {
             let kind = if self.frozen_at.is_some() {
@@ -363,7 +350,9 @@ impl Intro {
         }
         let waiting_for_init = !can_leave;
         let waiting = waiting_for_init
-            && (self.frozen_at.is_some() || elapsed >= SPLASH_END || reduced && elapsed >= REDUCED_HOLD_END);
+            && (self.frozen_at.is_some()
+                || elapsed >= SPLASH_END
+                || reduced && elapsed >= REDUCED_HOLD_END);
         let spin = self.elapsed();
         let screen = context.screen_rect();
         egui::Area::new(egui::Id::new("startup_intro"))
@@ -398,6 +387,7 @@ impl Intro {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_splash(
     painter: &egui::Painter,
     screen: Rect,
@@ -425,7 +415,11 @@ fn draw_splash(
     } else {
         1.0
     };
-    let zoom = if timed { 1.0 + 0.22 * exit_p * exit_p } else { 1.0 };
+    let zoom = if timed {
+        1.0 + 0.22 * exit_p * exit_p
+    } else {
+        1.0
+    };
     let board = storyboard(time, reduced);
     let r = 100.0 * unit * zoom;
 
@@ -455,11 +449,7 @@ fn draw_splash(
 
     // 0.18–0.72 с: дуга кольца; её конец — ровно кончик кисти.
     if board.arc_sweep_deg > 0.01 {
-        let width_scale = lerp(
-            0.56,
-            1.0,
-            clamp01((time - ARC_START) / 0.08),
-        );
+        let width_scale = lerp(0.56, 1.0, clamp01((time - ARC_START) / 0.08));
         let stroke_width = STROKE_RATIO * r * width_scale;
         let colour = ring(theme::ACCENT, board.arc_alpha);
         let steps = ((board.arc_sweep_deg / 3.0).ceil() as usize).max(1);
@@ -558,8 +548,8 @@ fn draw_background(
     let ring_rotation = lerp(-34.0_f32, 0.0, converge).to_radians();
     let ring: Vec<Pos2> = (0..=72)
         .map(|index| {
-            let angle = ring_rotation
-                + index as f32 / 72.0 * std::f32::consts::TAU * (285.0 / 360.0);
+            let angle =
+                ring_rotation + index as f32 / 72.0 * std::f32::consts::TAU * (285.0 / 360.0);
             centre + Vec2::new(angle.cos(), angle.sin()) * ring_radius
         })
         .collect();
@@ -584,7 +574,10 @@ fn draw_background(
     for direction in [-1.0_f32, 1.0] {
         let x = centre.x + direction * side_x;
         painter.line_segment(
-            [Pos2::new(x, centre.y - span * 0.5), Pos2::new(x, centre.y + span * 0.5)],
+            [
+                Pos2::new(x, centre.y - span * 0.5),
+                Pos2::new(x, centre.y + span * 0.5),
+            ],
             Stroke::new(1.6_f32, accent_colour),
         );
     }
@@ -749,7 +742,12 @@ mod tests {
         assert!((sign_start.glyph_scale - 0.88).abs() < 1e-4);
         assert!(sign_start.glyph_alpha < 1e-4);
         let overshoot = (0..=100)
-            .map(|i| storyboard(SIGN_START + (SIGN_END - SIGN_START) * i as f32 / 100.0, false))
+            .map(|i| {
+                storyboard(
+                    SIGN_START + (SIGN_END - SIGN_START) * i as f32 / 100.0,
+                    false,
+                )
+            })
             .map(|board| board.glyph_scale)
             .fold(0.0_f32, f32::max);
         assert!(overshoot > 1.0 && overshoot < 1.06, "overshoot={overshoot}");
@@ -803,7 +801,7 @@ mod tests {
         assert_eq!(hold_a.title_shift, 0.0);
         assert_eq!(hold_a.brush_alpha, 0.0, "после ухода кисть не видна");
         assert_eq!(hold_b.brush_alpha, 0.0);
-        assert!(HOLD_END - HOLD_START >= 0.22);
+        const { assert!(HOLD_END - HOLD_START >= 0.22) };
         assert!((SPLASH_END - 1.65).abs() < 1e-4, "SPLASH_END={SPLASH_END}");
         assert!((HOLD_END - 1.25).abs() < 1e-4);
         assert!((EXIT_DURATION - 0.40).abs() < 1e-4);
@@ -837,7 +835,9 @@ mod tests {
         let progress: Vec<f32> = (0..4).map(|index| intro.region_progress(index)).collect();
         assert!(progress.iter().all(|value| *value > 0.5 && *value < 1.0));
         assert!(
-            progress.windows(2).all(|pair| (pair[0] - pair[1]).abs() < 1e-3),
+            progress
+                .windows(2)
+                .all(|pair| (pair[0] - pair[1]).abs() < 1e-3),
             "все области workspace должны проявляться синхронно: {progress:?}"
         );
         let scale = intro.workspace_scale();

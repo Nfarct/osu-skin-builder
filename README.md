@@ -2,7 +2,17 @@
 
 Нативное desktop-приложение на Rust и `eframe/egui` для сборки скинов osu!stable из нескольких источников. Импортирует `.osk`, `.zip` и папки, позволяет выбрать источник каждого элемента, показывает приблизительный результат и экспортирует готовый `.osk`.
 
-## Запуск
+## Скачать для Windows
+
+Готовый файл для Windows 10/11 лежит в [релизах GitHub](https://github.com/Nfarct/osu-skin-builder/releases/latest):
+
+1. Скачайте `osu-skin-builder-windows-x64.zip`.
+2. Распакуйте архив.
+3. Запустите `osu-skin-builder.exe`.
+
+Rust, Visual Studio и отдельная установка не нужны. Настройки сохраняются в `%APPDATA%\osu-skin-builder\`.
+
+## Запуск из исходников
 
 Требования:
 

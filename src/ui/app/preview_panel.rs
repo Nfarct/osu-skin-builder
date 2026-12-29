@@ -555,7 +555,7 @@ impl SkinBuilderApp {
                                     &mut self.motion,
                                     Id::new("open_replay_library"),
                                     Some(Icon::Folder),
-                                    &format!("Библиотека · {count}"),
+                                    format!("Библиотека · {count}"),
                                     ButtonStyle::Ghost,
                                     true,
                                     Vec2::new(124.0, 26.0),

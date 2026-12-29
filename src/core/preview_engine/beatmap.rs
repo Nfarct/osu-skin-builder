@@ -493,6 +493,37 @@ fn integer<T: std::str::FromStr>(value: &str) -> Result<T, String> {
     number(value)
 }
 
+fn apply_stacking(objects: &mut [HitObject], approach_rate: f32, stack_leniency: f32) {
+    const STACK_DISTANCE_SQ: f32 = 3.0 * 3.0;
+    let preempt = super::approach_preempt(approach_rate);
+    let threshold = preempt * f64::from(stack_leniency.clamp(0.0, 1.0));
+    if objects.len() < 2 || threshold <= 0.0 {
+        return;
+    }
+    for i in (1..objects.len()).rev() {
+        if objects[i].stack_height != 0 || matches!(objects[i].kind, HitObjectKind::Spinner) {
+            continue;
+        }
+        let mut n = i;
+        for j in (0..i).rev() {
+            if matches!(objects[j].kind, HitObjectKind::Spinner) {
+                continue;
+            }
+            if objects[n].start_time - objects[j].end_time > threshold {
+                break;
+            }
+            let pos_n = objects[n].position;
+            let pos_j = objects[j].position;
+            let dx = pos_n[0] - pos_j[0];
+            let dy = pos_n[1] - pos_j[1];
+            if dx * dx + dy * dy < STACK_DISTANCE_SQ {
+                objects[j].stack_height = objects[n].stack_height + 1;
+                n = j;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -551,36 +582,5 @@ mod tests {
         assert_eq!(map.hit_objects[1].stack_height, 0);
         let offset = map.hit_objects[0].stack_offset(4.0);
         assert!(offset[0] < 0.0 && offset[1] < 0.0);
-    }
-}
-
-fn apply_stacking(objects: &mut [HitObject], approach_rate: f32, stack_leniency: f32) {
-    const STACK_DISTANCE_SQ: f32 = 3.0 * 3.0;
-    let preempt = super::approach_preempt(approach_rate);
-    let threshold = preempt * f64::from(stack_leniency.clamp(0.0, 1.0));
-    if objects.len() < 2 || threshold <= 0.0 {
-        return;
-    }
-    for i in (1..objects.len()).rev() {
-        if objects[i].stack_height != 0 || matches!(objects[i].kind, HitObjectKind::Spinner) {
-            continue;
-        }
-        let mut n = i;
-        for j in (0..i).rev() {
-            if matches!(objects[j].kind, HitObjectKind::Spinner) {
-                continue;
-            }
-            if objects[n].start_time - objects[j].end_time > threshold {
-                break;
-            }
-            let pos_n = objects[n].position;
-            let pos_j = objects[j].position;
-            let dx = pos_n[0] - pos_j[0];
-            let dy = pos_n[1] - pos_j[1];
-            if dx * dx + dy * dy < STACK_DISTANCE_SQ {
-                objects[j].stack_height = objects[n].stack_height + 1;
-                n = j;
-            }
-        }
     }
 }

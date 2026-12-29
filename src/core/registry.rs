@@ -1048,10 +1048,23 @@ pub fn resolve<'a>(skin: &'a ImportedSkin, element: &KnownElement) -> ResolvedAs
 }
 
 pub fn preferred_files<'a>(skin: &'a ImportedSkin, element: &KnownElement) -> Vec<&'a SkinFile> {
+    preferred_files_hd(skin, element, true)
+}
+
+/// Gameplay preview matches osu!stable with HighResolution off: 1x files first, `@2x` only as fallback.
+pub fn preview_files<'a>(skin: &'a ImportedSkin, element: &KnownElement) -> Vec<&'a SkinFile> {
+    preferred_files_hd(skin, element, false)
+}
+
+fn preferred_files_hd<'a>(
+    skin: &'a ImportedSkin,
+    element: &KnownElement,
+    prefer_hd: bool,
+) -> Vec<&'a SkinFile> {
     let files = resolve(skin, element).files;
     let normal: Vec<_> = files.iter().copied().filter(|file| !file.is_hd).collect();
     let hd: Vec<_> = files.iter().copied().filter(|file| file.is_hd).collect();
-    let use_hd = !hd.is_empty()
+    let hd_complete = !hd.is_empty()
         && match element.kind {
             ElementKind::Digits => {
                 (0..=9).all(|digit| hd.iter().any(|file| file.frame_index == Some(digit)))
@@ -1062,7 +1075,29 @@ pub fn preferred_files<'a>(skin: &'a ImportedSkin, element: &KnownElement) -> Ve
             }),
             _ => true,
         };
-    if use_hd {
+    let sd_complete = !normal.is_empty()
+        && match element.kind {
+            ElementKind::Digits => {
+                (0..=9).all(|digit| normal.iter().any(|file| file.frame_index == Some(digit)))
+            }
+            ElementKind::Animated => hd.iter().all(|hd_file| {
+                normal
+                    .iter()
+                    .any(|normal_file| normal_file.frame_index == hd_file.frame_index)
+            }),
+            _ => true,
+        };
+    if prefer_hd {
+        if hd_complete {
+            hd
+        } else if !normal.is_empty() {
+            normal
+        } else {
+            hd
+        }
+    } else if sd_complete {
+        normal
+    } else if hd_complete {
         hd
     } else if !normal.is_empty() {
         normal
@@ -1077,6 +1112,12 @@ pub fn first_image<'a>(skin: &'a ImportedSkin, element: &KnownElement) -> Option
         .find(|file| file.is_image())
 }
 
+pub fn preview_image<'a>(skin: &'a ImportedSkin, element: &KnownElement) -> Option<&'a SkinFile> {
+    preview_files(skin, element)
+        .into_iter()
+        .find(|file| file.is_image())
+}
+
 pub fn digit_file<'a>(
     skin: &'a ImportedSkin,
     element_id: &str,
@@ -1084,6 +1125,17 @@ pub fn digit_file<'a>(
 ) -> Option<&'a SkinFile> {
     let element = element_by_id(element_id)?;
     preferred_files(skin, element)
+        .into_iter()
+        .find(|file| file.frame_index == Some(digit))
+}
+
+pub fn preview_digit_file<'a>(
+    skin: &'a ImportedSkin,
+    element_id: &str,
+    digit: u32,
+) -> Option<&'a SkinFile> {
+    let element = element_by_id(element_id)?;
+    preview_files(skin, element)
         .into_iter()
         .find(|file| file.frame_index == Some(digit))
 }
@@ -1246,5 +1298,16 @@ mod tests {
         assert!(digits.iter().all(|file| !file.is_hd));
         let frames = preferred_files(&skin, element_by_id("sliderb").unwrap());
         assert!(frames.iter().all(|file| !file.is_hd));
+    }
+
+    #[test]
+    fn preview_prefers_sd_overlay_when_stable_high_resolution_is_off() {
+        let skin = skin(&["hitcircleoverlay.png", "hitcircleoverlay@2x.png"]);
+        let element = element_by_id("hitcircleoverlay").unwrap();
+        let preview = preview_image(&skin, element).unwrap();
+        let card = first_image(&skin, element).unwrap();
+        assert!(!preview.is_hd);
+        assert_eq!(preview.file_name, "hitcircleoverlay.png");
+        assert!(card.is_hd);
     }
 }

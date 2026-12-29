@@ -110,11 +110,11 @@ pub fn render_danser_screenshot(
         } else {
             stderr.trim()
         };
-        return Err(format!(
+        return Err(explain_danser_failure(&format!(
             "danser-cli завершился с ошибкой ({}): {}",
             output.status,
             combined.lines().take(6).collect::<Vec<_>>().join(" | ")
-        ));
+        )));
     }
 
     let screenshot = danser_dir.join("screenshots").join(format!("{out_name}.png"));
@@ -156,4 +156,17 @@ pub fn launch_danser_live(
     cmd.spawn()
         .map_err(|e| format!("Не удалось запустить danser: {e}"))?;
     Ok(())
+}
+
+fn explain_danser_failure(raw: &str) -> String {
+    if raw.contains("Failed to initialize OpenGL")
+        || raw.contains("GL_ARB_clear_texture")
+        || raw.contains("GL_ARB_direct_state_access")
+    {
+        format!(
+            "danser не запустился: этой видеокарте не хватает OpenGL 4.3+ (GL_ARB_clear_texture, GL_ARB_direct_state_access). На Intel HD Graphics это ограничение GPU. Для сверки используйте эталонный скриншот.\n\n{raw}"
+        )
+    } else {
+        raw.to_owned()
+    }
 }

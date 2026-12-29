@@ -464,7 +464,7 @@ void main() {
 
     float t = clamp(dist / max(body_edge, 0.05), 0.0, 1.0);
     vec3 body_rgb = u_track * mix(1.28, 0.78, t * t);
-    float body_a = mix(0.60, 0.80, t);
+    float body_a = 180.0 / 255.0;
 
     // Смешиваем в premultiplied alpha, чтобы при переходе от светлого бортика
     // к тени (alpha -> 0) не возникала тёмная кайма от неверного взвешивания RGB.

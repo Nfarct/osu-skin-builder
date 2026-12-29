@@ -21,7 +21,7 @@ pub struct UiSettings {
 
 impl Default for UiSettings {
     fn default() -> Self {
-        let default_danser = PathBuf::from(r"E:\danser\danser-cli.exe");
+        let default_danser = Self::default_danser_path();
         Self {
             interface_scale: 1.0,
             reduced_motion: false,
@@ -75,7 +75,20 @@ impl UiSettings {
         } else {
             1.0
         };
+        settings.danser_path = settings.resolved_danser_path();
         Ok(settings)
+    }
+
+    pub fn default_danser_path() -> PathBuf {
+        PathBuf::from(r"E:\danser\danser-cli.exe")
+    }
+
+    pub fn resolved_danser_path(&self) -> Option<PathBuf> {
+        if let Some(path) = self.danser_path.as_ref().filter(|path| path.is_file()) {
+            return Some(path.clone());
+        }
+        let default = Self::default_danser_path();
+        default.is_file().then_some(default)
     }
 
     pub fn save(&self, path: &Path) -> Result<(), SettingsError> {
@@ -123,5 +136,23 @@ mod tests {
                 .unwrap()
                 .contains("selections")
         );
+    }
+
+    #[test]
+    fn missing_danser_path_falls_back_to_default_when_present() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        let settings = UiSettings {
+            danser_path: None,
+            ..UiSettings::default()
+        };
+        settings.save(&path).unwrap();
+        let loaded = UiSettings::load(&path).unwrap();
+        let default = UiSettings::default_danser_path();
+        if default.is_file() {
+            assert_eq!(loaded.danser_path.as_deref(), Some(default.as_path()));
+        } else {
+            assert!(loaded.danser_path.is_none());
+        }
     }
 }

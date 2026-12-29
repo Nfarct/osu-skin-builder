@@ -163,6 +163,12 @@ impl SkinIni {
     pub fn parse(text: &str) -> Self {
         let document = IniDocument::parse(text);
         let get = |key: &str| document.get("General", key).map(str::to_owned);
+        let font = |key: &str| {
+            document
+                .get("Fonts", key)
+                .or_else(|| document.get("General", key))
+                .map(str::to_owned)
+        };
         let combo_colours = document
             .section("Colours")
             .map(|section| {
@@ -188,8 +194,8 @@ impl SkinIni {
             cursor_trail_rotate: get("CursorTrailRotate").and_then(|value| parse_bool(&value)),
             slider_ball_flip: get("SliderBallFlip").and_then(|value| parse_bool(&value)),
             slider_ball_frames: get("SliderBallFrames").and_then(|value| value.parse().ok()),
-            hit_circle_prefix: non_empty(get("HitCirclePrefix")),
-            hit_circle_overlap: get("HitCircleOverlap").and_then(|value| value.parse().ok()),
+            hit_circle_prefix: non_empty(font("HitCirclePrefix")),
+            hit_circle_overlap: font("HitCircleOverlap").and_then(|value| value.parse().ok()),
             combo_colours,
             document,
         }
@@ -280,8 +286,13 @@ pub fn build_merged_ini(project: &Project) -> Option<String> {
 
     if let Some(hit_circle) = hit_circle {
         for key in ["HitCirclePrefix", "HitCircleOverlap"] {
-            if let Some(value) = hit_circle.document.get("General", key) {
-                document.set("General", key, value);
+            if let Some(value) = hit_circle
+                .document
+                .get("Fonts", key)
+                .or_else(|| hit_circle.document.get("General", key))
+            {
+                document.set("Fonts", key, value);
+                document.remove_where("General", |entry| entry.eq_ignore_ascii_case(key));
             }
         }
     }
@@ -308,6 +319,15 @@ mod tests {
         assert_eq!(ini.hit_circle_prefix.as_deref(), Some("score"));
         assert_eq!(ini.hit_circle_overlap, Some(-2));
         assert_eq!(ini.combo_colours, vec![[255, 128, 0], [20, 30, 40]]);
+    }
+
+    #[test]
+    fn parses_hitcircle_fonts_from_fonts_section() {
+        let ini = SkinIni::parse(
+            "[General]\nName: Fonts skin\n\n[Fonts]\nHitCirclePrefix: default\nHitCircleOverlap: 14\n",
+        );
+        assert_eq!(ini.hit_circle_prefix.as_deref(), Some("default"));
+        assert_eq!(ini.hit_circle_overlap, Some(14));
     }
 
     #[test]

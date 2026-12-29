@@ -223,7 +223,8 @@ pub fn evaluate_scene_with_manual<'a>(
     };
     let map_time = state.time * rate;
     let preempt = approach_preempt(approach_rate);
-    let fade_in = preempt * 2.0 / 3.0;
+    // stable HitObjectManager.FadeIn = 400; at AR10 preempt is 450, so fade stays 400.
+    let fade_in = 400.0_f64.min(preempt);
     let objects = map
         .hit_objects
         .iter()
@@ -268,8 +269,10 @@ pub fn evaluate_scene_with_manual<'a>(
             ];
             let approach_scale =
                 (age < 0.0).then(|| 1.0 + 3.0 * (-age / preempt).clamp(0.0, 1.0) as f32);
+            // stable: FadeIn = 400, approach fades 0→0.9 over min(FadeIn * 2, preempt)
+            let approach_fade = 800.0_f64.min(preempt);
             let approach_alpha = if age < 0.0 {
-                ((age + preempt) / (preempt * 0.45).min(300.0)).clamp(0.0, 1.0) as f32 * 0.9
+                ((age + preempt) / approach_fade).clamp(0.0, 1.0) as f32 * 0.9
             } else {
                 0.0
             };
@@ -290,7 +293,7 @@ pub fn evaluate_scene_with_manual<'a>(
     // поэтому при DT/NC/HT курсор ищется по map_time, синхронно с объектами и аудио.
     let cursor = compatible_replay.and_then(|track| track.cursor_at(map_time));
     let cursor_trail = compatible_replay
-        .map(|track| track.cursor_trail_at(map_time, 14, 150.0))
+        .map(|track| track.cursor_trail_at(map_time, 30, 500.0))
         .unwrap_or_default();
     EvaluatedScene {
         time: state.time,
@@ -332,6 +335,40 @@ mod tests {
         assert_eq!(approach_preempt(0.0), 1800.0);
         assert_eq!(approach_preempt(5.0), 1200.0);
         assert_eq!(approach_preempt(10.0), 450.0);
+    }
+
+    #[test]
+    fn approach_circle_fades_to_stable_opacity() {
+        let map = map();
+        let mut state = PlaybackState {
+            mode: PreviewMode::Map,
+            ..Default::default()
+        };
+        // AR5 preempt 1200, appear at -200. After 400 ms approach is halfway through 800 ms fade.
+        state.seek(200.0, 2000.0);
+        let scene = evaluate_scene(&map, None, &state);
+        assert_eq!(scene.objects.len(), 1);
+        assert!((scene.objects[0].approach_alpha - 0.45).abs() < 0.001);
+        state.seek(700.0, 2000.0);
+        let scene = evaluate_scene(&map, None, &state);
+        assert!((scene.objects[0].approach_alpha - 0.9).abs() < 0.001);
+    }
+
+    #[test]
+    fn hit_objects_fade_in_over_stable_400ms() {
+        let map = map();
+        let mut state = PlaybackState {
+            mode: PreviewMode::Map,
+            ..Default::default()
+        };
+        // AR5 preempt 1200, appear at -200. Playback starts at 0, 200 ms into the 400 ms fade.
+        state.seek(0.0, 2000.0);
+        let scene = evaluate_scene(&map, None, &state);
+        assert_eq!(scene.objects.len(), 1);
+        assert!((scene.objects[0].alpha - 0.5).abs() < 0.001);
+        state.seek(200.0, 2000.0);
+        let scene = evaluate_scene(&map, None, &state);
+        assert!((scene.objects[0].alpha - 1.0).abs() < 0.001);
     }
 
     #[test]

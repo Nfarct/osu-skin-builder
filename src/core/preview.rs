@@ -2,7 +2,8 @@ use crate::core::{model::Project, registry};
 
 pub const LOGICAL_WIDTH: f32 = 640.0;
 pub const LOGICAL_HEIGHT: f32 = 480.0;
-pub const PLAYFIELD_ORIGIN: [f32; 2] = [64.0, 48.0];
+/// Stable places the 512×384 playfield at storyboard (64, 56): 8 px below centre.
+pub const PLAYFIELD_ORIGIN: [f32; 2] = [64.0, 56.0];
 pub const DEMO_DURATION: f32 = 6.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -42,7 +43,12 @@ impl SceneTransform {
 }
 
 pub fn circle_radius(circle_size: f32) -> f32 {
-    54.4 - 4.48 * circle_size.clamp(0.0, 10.0)
+    (54.4 - 4.48 * circle_size.clamp(0.0, 10.0)) * 1.00041
+}
+
+/// Stable slider path radius is the hittable circle minus the 5 px hitcircle padding.
+pub fn slider_path_radius(circle_size: f32) -> f32 {
+    circle_radius(circle_size) * (59.0 / 64.0)
 }
 
 pub fn digit_advance(glyph_width: f32, overlap: f32) -> f32 {
@@ -50,7 +56,7 @@ pub fn digit_advance(glyph_width: f32, overlap: f32) -> f32 {
 }
 
 pub fn approach_scale(age_before_hit: f32) -> f32 {
-    1.0 + 2.0 * (age_before_hit / 0.85).clamp(0.0, 1.0)
+    1.0 + 3.0 * (age_before_hit / 0.85).clamp(0.0, 1.0)
 }
 
 pub fn hit_alpha(age_after_hit: f32) -> f32 {
@@ -69,7 +75,7 @@ pub fn hit_digit_element(project: &Project) -> &'static str {
 pub fn hit_circle_overlap(project: &Project) -> f32 {
     hit_circle_ini(project)
         .and_then(|ini| ini.hit_circle_overlap)
-        .unwrap_or(0) as f32
+        .unwrap_or(-2) as f32
 }
 
 fn hit_circle_ini(project: &Project) -> Option<&crate::core::ini::SkinIni> {
@@ -98,8 +104,17 @@ mod tests {
 
     #[test]
     fn circle_radius_uses_stable_cs_curve() {
-        assert!((circle_radius(4.0) - 36.48).abs() < 0.001);
+        assert!((circle_radius(4.0) - 36.48 * 1.00041).abs() < 0.001);
         assert!(circle_radius(0.0) > circle_radius(10.0));
+        assert!((slider_path_radius(4.0) - circle_radius(4.0) * 59.0 / 64.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn playfield_origin_matches_stable_storyboard_offset() {
+        assert_eq!(PLAYFIELD_ORIGIN, [64.0, 56.0]);
+        let transform = SceneTransform::fit([640.0, 480.0], None);
+        assert_eq!(transform.playfield_point([0.0, 0.0]), [64.0, 56.0]);
+        assert_eq!(transform.playfield_point([256.0, 192.0]), [320.0, 248.0]);
     }
 
     #[test]
@@ -128,8 +143,14 @@ mod tests {
     }
 
     #[test]
+    fn missing_hitcircle_overlap_uses_stable_default() {
+        let project = crate::core::model::Project::default();
+        assert_eq!(hit_circle_overlap(&project), -2.0);
+    }
+
+    #[test]
     fn hit_animation_has_stable_boundaries() {
-        assert_eq!(approach_scale(0.85), 3.0);
+        assert_eq!(approach_scale(0.85), 4.0);
         assert_eq!(approach_scale(0.0), 1.0);
         assert_eq!(hit_alpha(-0.1), 1.0);
         assert_eq!(hit_alpha(0.18), 0.0);

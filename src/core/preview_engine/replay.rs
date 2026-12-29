@@ -142,12 +142,7 @@ impl ReplayTrack {
         })
     }
 
-    pub fn cursor_trail_at(
-        &self,
-        time: f64,
-        count: usize,
-        window_ms: f64,
-    ) -> Vec<CursorSample> {
+    pub fn cursor_trail_at(&self, time: f64, count: usize, window_ms: f64) -> Vec<CursorSample> {
         if count == 0 || window_ms <= 0.0 || self.frames.is_empty() {
             return Vec::new();
         }

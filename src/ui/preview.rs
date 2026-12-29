@@ -1,17 +1,20 @@
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use eframe::egui::{self, Align2, Color32, Id, Pos2, Rect, Sense, Shape, Stroke, Vec2};
-use serde::Deserialize;
 use osu_skin_builder::core::{
     model::{BackgroundMode, Category, PreviewTab, Project},
     preview::{
         DEMO_DURATION, LOGICAL_HEIGHT, LOGICAL_WIDTH, SceneTransform, approach_scale,
         circle_radius, cubic_point, digit_advance, hit_alpha, hit_circle_overlap,
-        hit_digit_element,
+        hit_digit_element, slider_path_radius,
     },
     preview_engine::{EvaluatedScene, HitObjectKind, PreviewMode},
     registry,
 };
+use serde::Deserialize;
 
 use super::{
     motion::{Motion, TextureMix, timing},
@@ -20,12 +23,75 @@ use super::{
     theme,
 };
 
+const HITCIRCLE_TEXT_SCALE: f32 = 0.8;
+const SLIDER_BODY_ALPHA: f32 = 180.0;
+const CURSOR_NATIVE_SIZE: f32 = 32.0;
+
 const SLIDER_PATH: [[f32; 2]; 4] = [
     [72.0, 250.0],
     [126.0, 328.0],
     [230.0, 326.0],
     [292.0, 238.0],
 ];
+
+/// Макет: кружки идут до слайдера, курсор приходит в точку хита в тот же момент.
+const LAYOUT_CIRCLES: [([f32; 2], u32, f32); 6] = [
+    ([74.0, 70.0], 1, 1.20),
+    ([190.0, 58.0], 2, 1.55),
+    ([272.0, 116.0], 3, 1.90),
+    ([414.0, 66.0], 4, 2.25),
+    ([450.0, 156.0], 5, 2.60),
+    ([402.0, 246.0], 6, 2.95),
+];
+const LAYOUT_SLIDER_HIT: f32 = 3.05;
+
+fn layout_slider_progress(time: f32) -> f32 {
+    const FORWARD: f32 = 1.25;
+    const HOLD: f32 = 0.30;
+    const REVERSE: f32 = 1.10;
+    let start = LAYOUT_SLIDER_HIT;
+    let reverse_at = start + FORWARD;
+    let return_at = reverse_at + HOLD;
+    let end = return_at + REVERSE;
+    if time < start {
+        0.0
+    } else if time <= reverse_at {
+        (time - start) / FORWARD
+    } else if time <= return_at {
+        1.0
+    } else if time <= end {
+        1.0 - (time - return_at) / REVERSE
+    } else {
+        0.0
+    }
+}
+
+fn layout_cursor_position(time: f32) -> [f32; 2] {
+    if time <= LAYOUT_CIRCLES[0].2 {
+        return LAYOUT_CIRCLES[0].0;
+    }
+    for pair in LAYOUT_CIRCLES.windows(2) {
+        if time <= pair[1].2 {
+            let span = (pair[1].2 - pair[0].2).max(0.001);
+            let t = ((time - pair[0].2) / span).clamp(0.0, 1.0);
+            return [
+                pair[0].0[0] + (pair[1].0[0] - pair[0].0[0]) * t,
+                pair[0].0[1] + (pair[1].0[1] - pair[0].0[1]) * t,
+            ];
+        }
+    }
+    if time <= LAYOUT_SLIDER_HIT {
+        let start = LAYOUT_CIRCLES[5].0;
+        let end = SLIDER_PATH[0];
+        let span = (LAYOUT_SLIDER_HIT - LAYOUT_CIRCLES[5].2).max(0.001);
+        let t = ((time - LAYOUT_CIRCLES[5].2) / span).clamp(0.0, 1.0);
+        return [
+            start[0] + (end[0] - start[0]) * t,
+            start[1] + (end[1] - start[1]) * t,
+        ];
+    }
+    cubic_point(SLIDER_PATH, layout_slider_progress(time))
+}
 
 #[derive(Debug)]
 pub struct Playback {
@@ -86,6 +152,7 @@ pub struct ReferenceOverlay {
     pub show_object_centers: bool,
     pub difference_mode: bool,
     pub cases: Vec<ReferenceCase>,
+    pub pending_seek_ms: Option<f64>,
 }
 
 impl Default for ReferenceOverlay {
@@ -100,16 +167,125 @@ impl Default for ReferenceOverlay {
             show_object_centers: true,
             difference_mode: false,
             cases: load_reference_cases(),
+            pending_seek_ms: None,
         }
     }
 }
 
 fn load_reference_cases() -> Vec<ReferenceCase> {
-    let path = std::path::Path::new("test-assets/reference_cases.json");
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    serde_json::from_str(&text).unwrap_or_default()
+    load_reference_cases_from(&reference_case_candidates())
+}
+
+fn load_reference_cases_from(candidates: &[PathBuf]) -> Vec<ReferenceCase> {
+    for path in candidates {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        let Ok(mut cases) = serde_json::from_str::<Vec<ReferenceCase>>(&text) else {
+            continue;
+        };
+        let json_dir = path.parent().unwrap_or_else(|| Path::new("."));
+        for case in &mut cases {
+            case.difficulty_path = resolve_case_path(&case.difficulty_path, json_dir);
+            case.screenshot_path = resolve_case_path(&case.screenshot_path, json_dir);
+        }
+        return cases;
+    }
+    Vec::new()
+}
+
+fn reference_case_candidates() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        paths.push(
+            PathBuf::from(appdata)
+                .join("osu-skin-builder")
+                .join("reference_cases.json"),
+        );
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        push_reference_search_roots(&cwd, &mut paths);
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        push_reference_search_roots(dir, &mut paths);
+    }
+    let repo = PathBuf::from(r"E:\OSB");
+    if repo.is_dir() {
+        push_reference_search_roots(&repo, &mut paths);
+    }
+    dedup_paths(paths)
+}
+
+fn push_reference_search_roots(start: &Path, paths: &mut Vec<PathBuf>) {
+    let mut dir = Some(start);
+    for _ in 0..6 {
+        let Some(current) = dir else {
+            break;
+        };
+        paths.push(current.join("reference_cases.json"));
+        paths.push(current.join("test-assets").join("reference_cases.json"));
+        dir = current.parent();
+    }
+}
+
+fn resolve_case_path(raw: &Path, json_dir: &Path) -> PathBuf {
+    if raw.as_os_str().is_empty() {
+        return raw.to_path_buf();
+    }
+    if raw.is_absolute() {
+        return raw.to_path_buf();
+    }
+    for base in case_path_bases(json_dir) {
+        let candidate = base.join(raw);
+        if candidate.exists() {
+            return candidate;
+        }
+    }
+    json_dir.join(raw)
+}
+
+fn case_path_bases(json_dir: &Path) -> Vec<PathBuf> {
+    let mut bases = vec![json_dir.to_path_buf()];
+    if let Some(parent) = json_dir.parent() {
+        bases.push(parent.to_path_buf());
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        bases.push(cwd);
+    }
+    let repo = PathBuf::from(r"E:\OSB");
+    if repo.is_dir() {
+        bases.push(repo.clone());
+        bases.push(repo.join("test-assets"));
+    }
+    bases.extend(osu_install_roots());
+    dedup_paths(bases)
+}
+
+fn osu_install_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    let local = PathBuf::from(r"E:\osu!");
+    if local.is_dir() {
+        roots.push(local);
+    }
+    if let Some(appdata) = std::env::var_os("LOCALAPPDATA") {
+        let installed = PathBuf::from(appdata).join("osu!");
+        if installed.is_dir() {
+            roots.push(installed);
+        }
+    }
+    roots
+}
+
+fn dedup_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut unique = Vec::new();
+    for path in paths {
+        if !unique.iter().any(|seen| seen == &path) {
+            unique.push(path);
+        }
+    }
+    unique
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -162,7 +338,12 @@ pub fn show_with_reference(
             scene
                 .objects
                 .iter()
-                .map(|obj| [obj.object.position[0] + obj.stack_offset[0], obj.object.position[1] + obj.stack_offset[1]])
+                .map(|obj| {
+                    [
+                        obj.object.position[0] + obj.stack_offset[0],
+                        obj.object.position[1] + obj.stack_offset[1],
+                    ]
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -266,7 +447,7 @@ impl Renderer<'_> {
             self.painter.rect_filled(
                 self.rect,
                 0.0,
-                Color32::from_black_alpha((dim * 220.0) as u8),
+                Color32::from_black_alpha((dim * 255.0) as u8),
             );
             return;
         }
@@ -298,7 +479,7 @@ impl Renderer<'_> {
         self.painter.rect_filled(
             self.rect,
             0.0,
-            Color32::from_black_alpha((dim * 220.0) as u8),
+            Color32::from_black_alpha((dim * 255.0) as u8),
         );
     }
 
@@ -353,14 +534,13 @@ impl Renderer<'_> {
         let first = rgb(colours.first().copied().unwrap_or([255, 102, 171]));
         let second = rgb(colours.get(1).copied().unwrap_or([102, 204, 255]));
         let third = rgb(colours.get(2).copied().unwrap_or([140, 102, 255]));
-        let objects = [
-            ([74.0, 70.0], 1, 1.40, first),
-            ([190.0, 58.0], 2, 2.00, second),
-            ([272.0, 116.0], 3, 2.60, third),
-            ([414.0, 66.0], 4, 3.55, second),
-            ([450.0, 156.0], 5, 4.15, third),
-            ([402.0, 246.0], 6, 4.75, first),
-        ];
+        let colours_for = |number: u32| match number {
+            1 | 6 => first,
+            2 | 4 => second,
+            _ => third,
+        };
+        let objects = LAYOUT_CIRCLES
+            .map(|(position, number, hit)| (position, number, hit, colours_for(number)));
         let scene_alpha = ((DEMO_DURATION - self.time) / 0.38).clamp(0.0, 1.0);
 
         if self.project.preview.show_slider {
@@ -371,14 +551,27 @@ impl Renderer<'_> {
                 self.approach(position, hit, radius, colour, scene_alpha);
             }
             if self.project.preview.show_slider {
-                self.approach(SLIDER_PATH[0], 3.05, radius, first, scene_alpha);
+                self.approach(
+                    SLIDER_PATH[0],
+                    LAYOUT_SLIDER_HIT,
+                    radius,
+                    first,
+                    scene_alpha,
+                );
             }
         }
         for (position, number, hit, colour) in objects {
             self.hit_object(position, number, hit, radius, colour, scene_alpha);
         }
         if self.project.preview.show_slider {
-            self.hit_object(SLIDER_PATH[0], 7, 3.05, radius, first, scene_alpha);
+            self.hit_object(
+                SLIDER_PATH[0],
+                7,
+                LAYOUT_SLIDER_HIT,
+                radius,
+                first,
+                scene_alpha,
+            );
             self.slider_ball(radius, scene_alpha);
             self.reverse_arrow(radius, scene_alpha);
         }
@@ -405,13 +598,14 @@ impl Renderer<'_> {
             return;
         };
         let radius = circle_radius(scene.circle_size);
-        let map_point = |x: f32, y: f32| -> [f32; 2] {
-            [x, if scene.hard_rock { 384.0 - y } else { y }]
-        };
-        let colours = if map.combo_colours.is_empty() {
-            self.combo_colours()
-        } else {
+        let slider_radius = slider_path_radius(scene.circle_size);
+        let map_point =
+            |x: f32, y: f32| -> [f32; 2] { [x, if scene.hard_rock { 384.0 - y } else { y }] };
+        let skin_colours = self.combo_colours();
+        let colours = if skin_colours.is_empty() {
             map.combo_colours.clone()
+        } else {
+            skin_colours
         };
         let colour = |index: usize| {
             rgb(colours
@@ -431,7 +625,8 @@ impl Renderer<'_> {
             .and_then(|source| source.ini.as_ref());
         let slider_border_rgb = ini_colours.and_then(|ini| ini.slider_border());
         let slider_track_rgb = ini_colours.and_then(|ini| ini.slider_track_override());
-        let overlay_above_number = ini_general.is_none_or(|ini| ini.hit_circle_overlay_above_number());
+        let overlay_above_number =
+            ini_general.is_none_or(|ini| ini.hit_circle_overlay_above_number());
 
         for evaluated in scene.objects.iter().rev() {
             let HitObjectKind::Slider(slider) = &evaluated.object.kind else {
@@ -458,7 +653,7 @@ impl Renderer<'_> {
                         (f32::from(combo.r()) * 0.22) as u8,
                         (f32::from(combo.g()) * 0.22) as u8,
                         (f32::from(combo.b()) * 0.22) as u8,
-                        (evaluated.alpha * 155.0) as u8,
+                        (evaluated.alpha * SLIDER_BODY_ALPHA) as u8,
                     )
                 },
                 |c| {
@@ -466,7 +661,7 @@ impl Renderer<'_> {
                         c[0],
                         c[1],
                         c[2],
-                        (evaluated.alpha * 155.0) as u8,
+                        (evaluated.alpha * SLIDER_BODY_ALPHA) as u8,
                     )
                 },
             );
@@ -486,7 +681,7 @@ impl Renderer<'_> {
                 super::slider_gl::SliderDrawSpec {
                     clip_rect: self.rect,
                     points: points.clone(),
-                    radius_px: self.length(radius * 0.95),
+                    radius_px: self.length(slider_radius),
                     border: gl_border,
                     track: gl_track,
                     alpha: evaluated.alpha,
@@ -497,11 +692,29 @@ impl Renderer<'_> {
                     track.r().saturating_add(24),
                     track.g().saturating_add(24),
                     track.b().saturating_add(24),
-                    (evaluated.alpha * 125.0) as u8,
+                    (evaluated.alpha * SLIDER_BODY_ALPHA) as u8,
                 );
-                paint_slider_ribbon(&self.painter, &points, self.length(radius * 0.95), shadow_color, shadow_color);
-                paint_slider_ribbon(&self.painter, &points, self.length(radius * 0.90), border, border);
-                paint_slider_ribbon(&self.painter, &points, self.length(radius * 0.81), track, center_track);
+                paint_slider_ribbon(
+                    &self.painter,
+                    &points,
+                    self.length(slider_radius),
+                    shadow_color,
+                    shadow_color,
+                );
+                paint_slider_ribbon(
+                    &self.painter,
+                    &points,
+                    self.length(slider_radius * 0.95),
+                    border,
+                    border,
+                );
+                paint_slider_ribbon(
+                    &self.painter,
+                    &points,
+                    self.length(slider_radius * 0.85),
+                    track,
+                    center_track,
+                );
             }
             if slider.beat_length > 0.0 && map.difficulty.slider_tick_rate > 0.0 {
                 let tick_ms = slider.beat_length / f64::from(map.difficulty.slider_tick_rate);
@@ -549,7 +762,7 @@ impl Renderer<'_> {
                     if !self.draw_asset(
                         "reversearrow",
                         centre,
-                        radius * 1.8,
+                        radius * 2.0,
                         Color32::from_white_alpha((evaluated.alpha * 255.0) as u8),
                         angle,
                     ) {
@@ -577,7 +790,7 @@ impl Renderer<'_> {
                     let _ = self.draw_asset(
                         "reversearrow",
                         start_centre,
-                        radius * 1.8,
+                        radius * 2.0,
                         Color32::from_white_alpha((evaluated.alpha * 255.0) as u8),
                         start_angle,
                     );
@@ -585,8 +798,10 @@ impl Renderer<'_> {
             }
             if self.project.preview.show_approach {
                 if let Some(scale) = evaluated.approach_scale {
-                    let approach_tint =
-                        with_alpha(colour(evaluated.object.combo_colour), evaluated.approach_alpha);
+                    let approach_tint = with_alpha(
+                        colour(evaluated.object.combo_colour),
+                        evaluated.approach_alpha,
+                    );
                     self.map_approach(
                         self.playfield(map_point(
                             evaluated.object.position[0] + offset[0],
@@ -610,7 +825,9 @@ impl Renderer<'_> {
             }
             let a_end = match &a.object.kind {
                 HitObjectKind::Slider(s) => {
-                    let end = s.path.position_at_progress(if s.slides % 2 == 1 { 1.0 } else { 0.0 });
+                    let end =
+                        s.path
+                            .position_at_progress(if s.slides % 2 == 1 { 1.0 } else { 0.0 });
                     [end[0] + a.stack_offset[0], end[1] + a.stack_offset[1]]
                 }
                 _ => [
@@ -663,7 +880,21 @@ impl Renderer<'_> {
                 HitObjectKind::Circle | HitObjectKind::Slider(_) => {
                     if head_alpha > 0.01 {
                         let diameter = radius * 2.0 * head_scale;
-                        if !self.draw_asset("hitcircle", centre, diameter, tint, 0.0) {
+                        let circle_id = if matches!(evaluated.object.kind, HitObjectKind::Slider(_))
+                        {
+                            "sliderstartcircle"
+                        } else {
+                            "hitcircle"
+                        };
+                        let overlay_id =
+                            if matches!(evaluated.object.kind, HitObjectKind::Slider(_)) {
+                                "sliderstartcircleoverlay"
+                            } else {
+                                "hitcircleoverlay"
+                            };
+                        if !self.draw_asset(circle_id, centre, diameter, tint, 0.0)
+                            && !self.draw_asset("hitcircle", centre, diameter, tint, 0.0)
+                        {
                             self.painter.circle_filled(
                                 centre,
                                 self.length(radius * 0.94 * head_scale),
@@ -671,6 +902,13 @@ impl Renderer<'_> {
                             );
                         }
                         if !overlay_above_number
+                            && !self.draw_asset(
+                                overlay_id,
+                                centre,
+                                diameter,
+                                Color32::from_white_alpha((head_alpha * 255.0) as u8),
+                                0.0,
+                            )
                             && !self.draw_asset(
                                 "hitcircleoverlay",
                                 centre,
@@ -685,8 +923,9 @@ impl Renderer<'_> {
                                 Stroke::new(self.length(2.0).max(1.0), tint),
                             );
                         }
+                        let number_scale = self.length(diameter) / 128.0 * HITCIRCLE_TEXT_SCALE;
                         let number_rect =
-                            Rect::from_center_size(centre, Vec2::splat(self.length(diameter * 0.49)));
+                            Rect::from_center_size(centre, Vec2::splat(self.length(diameter)));
                         if !self.draw_number(
                             hit_digit_element(self.project),
                             evaluated.object.id,
@@ -695,16 +934,24 @@ impl Renderer<'_> {
                             Color32::from_white_alpha((head_alpha * 255.0) as u8),
                             NumberAlign::Center,
                             hit_circle_overlap(self.project),
+                            Some(number_scale),
                         ) {
                             self.painter.text(
                                 centre,
                                 Align2::CENTER_CENTER,
                                 evaluated.object.combo_number.to_string(),
-                                theme::mono_font(self.length(diameter * 0.45).max(8.0)),
+                                theme::mono_font((self.length(diameter) * 0.32).max(8.0)),
                                 Color32::from_white_alpha((head_alpha * 255.0) as u8),
                             );
                         }
                         if overlay_above_number
+                            && !self.draw_asset(
+                                overlay_id,
+                                centre,
+                                diameter,
+                                Color32::from_white_alpha((head_alpha * 255.0) as u8),
+                                0.0,
+                            )
                             && !self.draw_asset(
                                 "hitcircleoverlay",
                                 centre,
@@ -748,8 +995,12 @@ impl Renderer<'_> {
                         .clamp(0.0, 1.0) as f32;
                     if remaining > 0.0 {
                         let approach = Vec2::splat(self.length(360.0 * remaining));
-                        if !self.draw_image_centred("spinner-approachcircle", centre, approach, tint)
-                        {
+                        if !self.draw_image_centred(
+                            "spinner-approachcircle",
+                            centre,
+                            approach,
+                            tint,
+                        ) {
                             self.painter.circle_stroke(
                                 centre,
                                 self.length(160.0 * remaining),
@@ -759,7 +1010,39 @@ impl Renderer<'_> {
                     }
                 }
             }
-            if let HitObjectKind::Slider(_) = &evaluated.object.kind {
+            if let HitObjectKind::Slider(slider) = &evaluated.object.kind {
+                if evaluated.alpha > 0.01 {
+                    let end = slider.path.position_at_progress(if slider.slides % 2 == 1 {
+                        1.0
+                    } else {
+                        0.0
+                    });
+                    let tail = self.playfield(map_point(end[0] + offset[0], end[1] + offset[1]));
+                    let tail_tint =
+                        with_alpha(colour(evaluated.object.combo_colour), evaluated.alpha);
+                    let diameter = radius * 2.0;
+                    if !self.draw_asset("sliderendcircle", tail, diameter, tail_tint, 0.0)
+                        && !self.draw_asset("hitcircle", tail, diameter, tail_tint, 0.0)
+                    {
+                        self.painter
+                            .circle_filled(tail, self.length(radius * 0.94), tail_tint);
+                    }
+                    if overlay_above_number {
+                        let _ = self.draw_asset(
+                            "sliderendcircleoverlay",
+                            tail,
+                            diameter,
+                            Color32::from_white_alpha((evaluated.alpha * 255.0) as u8),
+                            0.0,
+                        ) || self.draw_asset(
+                            "hitcircleoverlay",
+                            tail,
+                            diameter,
+                            Color32::from_white_alpha((evaluated.alpha * 255.0) as u8),
+                            0.0,
+                        );
+                    }
+                }
                 if scene.map_time >= evaluated.object.start_time
                     && scene.map_time <= evaluated.object.end_time
                 {
@@ -767,13 +1050,13 @@ impl Renderer<'_> {
                     self.draw_animated(
                         "sliderfollowcircle",
                         ball,
-                        radius * 2.45,
+                        radius * 2.0,
                         Color32::from_white_alpha((evaluated.alpha * 190.0) as u8),
                     );
                     if !self.draw_animated_rotated(
                         "sliderb",
                         ball,
-                        radius * 1.82,
+                        radius * 2.0,
                         Color32::from_white_alpha((evaluated.alpha * 255.0) as u8),
                         evaluated.slider_angle.unwrap_or(0.0),
                     ) {
@@ -787,7 +1070,12 @@ impl Renderer<'_> {
             }
         }
         if let Some(cursor) = scene.cursor {
-            self.replay_cursor(cursor.position, cursor.keys != 0, &scene.cursor_trail);
+            self.replay_cursor(
+                cursor.position,
+                cursor.keys != 0,
+                &scene.cursor_trail,
+                scene.map_time,
+            );
         }
     }
 
@@ -816,10 +1104,8 @@ impl Renderer<'_> {
                 Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 90)),
                 egui::StrokeKind::Middle,
             );
-            let playfield_bounds = Rect::from_min_max(
-                self.playfield([0.0, 0.0]),
-                self.playfield([512.0, 384.0]),
-            );
+            let playfield_bounds =
+                Rect::from_min_max(self.playfield([0.0, 0.0]), self.playfield([512.0, 384.0]));
             let colour = if reference.difference_mode {
                 Color32::from_rgb(0, 240, 255)
             } else {
@@ -935,8 +1221,8 @@ impl Renderer<'_> {
                 ),
             );
         }
-        let number_height = diameter * 0.49;
-        let rect = Rect::from_center_size(centre, Vec2::splat(self.length(number_height)));
+        let number_scale = self.length(diameter) / 128.0 * HITCIRCLE_TEXT_SCALE;
+        let rect = Rect::from_center_size(centre, Vec2::splat(self.length(diameter)));
         if !self.draw_number(
             hit_digit_element(self.project),
             u64::from(number),
@@ -945,12 +1231,13 @@ impl Renderer<'_> {
             Color32::from_white_alpha((alpha * 255.0) as u8),
             NumberAlign::Center,
             hit_circle_overlap(self.project),
+            Some(number_scale),
         ) {
             self.painter.text(
                 centre,
                 Align2::CENTER_CENTER,
                 number.to_string(),
-                theme::mono_font(self.length(number_height).max(10.0)),
+                theme::mono_font((self.length(diameter) * 0.32).max(10.0)),
                 Color32::from_white_alpha((alpha * 255.0) as u8),
             );
         }
@@ -1011,31 +1298,21 @@ impl Renderer<'_> {
     }
 
     fn slider_ball(&mut self, radius: f32, scene: f32) {
-        let progress = if self.time < 3.0 {
-            0.0
-        } else if self.time <= 4.25 {
-            (self.time - 3.0) / 1.25
-        } else if self.time <= 4.55 {
-            1.0
-        } else if self.time <= 5.65 {
-            1.0 - (self.time - 4.55) / 1.1
-        } else {
-            0.0
-        };
-        if !(3.0..=5.7).contains(&self.time) {
+        let progress = layout_slider_progress(self.time);
+        if !(LAYOUT_SLIDER_HIT..=5.75).contains(&self.time) {
             return;
         }
         let position = self.playfield(cubic_point(SLIDER_PATH, progress));
         self.draw_animated(
             "sliderfollowcircle",
             position,
-            radius * 2.45,
+            radius * 2.0,
             Color32::from_white_alpha((scene * 190.0) as u8),
         );
         if !self.draw_animated(
             "sliderb",
             position,
-            radius * 1.82,
+            radius * 2.0,
             Color32::from_white_alpha((scene * 255.0) as u8),
         ) {
             self.painter.circle_filled(
@@ -1059,7 +1336,7 @@ impl Renderer<'_> {
         if !self.draw_asset(
             "reversearrow",
             centre,
-            radius * 1.8,
+            radius * 2.0,
             Color32::from_white_alpha((scene * 255.0) as u8),
             angle,
         ) {
@@ -1083,10 +1360,18 @@ impl Renderer<'_> {
     /// В реальных режимах (`map_gameplay`) HUD не рисуется, чтобы не выдумывать
     /// live score, combo и judgement'ы.
     fn hud(&mut self, scene: f32) {
-        let hits = [1.40, 2.00, 2.60, 3.05, 3.55, 4.15, 4.75]
-            .into_iter()
-            .filter(|hit| self.time >= *hit)
-            .count();
+        let hits = [
+            LAYOUT_CIRCLES[0].2,
+            LAYOUT_CIRCLES[1].2,
+            LAYOUT_CIRCLES[2].2,
+            LAYOUT_CIRCLES[3].2,
+            LAYOUT_CIRCLES[4].2,
+            LAYOUT_CIRCLES[5].2,
+            LAYOUT_SLIDER_HIT,
+        ]
+        .into_iter()
+        .filter(|hit| self.time >= *hit)
+        .count();
         let score = 298000 + hits as u32 * 731;
         let score_rect = Rect::from_min_size(
             self.screen([452.0, 14.0]),
@@ -1100,6 +1385,7 @@ impl Renderer<'_> {
             Color32::from_white_alpha((scene * 245.0) as u8),
             NumberAlign::Right,
             0.0,
+            None,
         ) {
             self.painter.text(
                 score_rect.right_center(),
@@ -1113,7 +1399,7 @@ impl Renderer<'_> {
             self.screen([14.0, 428.0]),
             Vec2::new(self.length(126.0), self.length(36.0)),
         );
-        let combo = if self.time > 5.65 { 0 } else { hits };
+        let combo = if self.time > 5.70 { 0 } else { hits };
         if !self.draw_number(
             "combo",
             2,
@@ -1122,6 +1408,7 @@ impl Renderer<'_> {
             Color32::from_white_alpha((scene * 245.0) as u8),
             NumberAlign::Left,
             0.0,
+            None,
         ) {
             self.painter.text(
                 combo_rect.left_center(),
@@ -1151,6 +1438,7 @@ impl Renderer<'_> {
             Color32::from_white_alpha((scene * 200.0) as u8),
             NumberAlign::Right,
             0.0,
+            None,
         ) {
             self.painter.text(
                 accuracy_rect.right_center(),
@@ -1170,33 +1458,18 @@ impl Renderer<'_> {
     }
 
     fn cursor(&mut self) {
-        let position = if self.time < 2.8 {
-            let segment = (self.time / 0.7).floor() as usize;
-            let local = (self.time % 0.7) / 0.7;
-            let points = [
-                [74.0, 70.0],
-                [190.0, 58.0],
-                [272.0, 116.0],
-                [414.0, 66.0],
-                [450.0, 156.0],
-            ];
-            let a = points[segment.min(points.len() - 1)];
-            let b = points[(segment + 1).min(points.len() - 1)];
-            [a[0] + (b[0] - a[0]) * local, a[1] + (b[1] - a[1]) * local]
-        } else {
-            cubic_point(SLIDER_PATH, ((self.time - 3.0) / 2.65).clamp(0.0, 1.0))
-        };
+        let position = layout_cursor_position(self.time);
         let centre = self.playfield(position);
         if self.decorative_effects {
             self.draw_asset(
                 "cursortrail",
                 centre - Vec2::new(self.length(9.0), self.length(7.0)),
-                24.0,
+                CURSOR_NATIVE_SIZE,
                 Color32::from_white_alpha(80),
                 0.0,
             );
         }
-        if !self.draw_asset("cursor", centre, 28.0, Color32::WHITE, 0.0) {
+        if !self.draw_asset("cursor", centre, CURSOR_NATIVE_SIZE, Color32::WHITE, 0.0) {
             self.painter
                 .circle_filled(centre, self.length(5.0), Color32::WHITE);
             self.painter.circle_stroke(
@@ -1212,6 +1485,7 @@ impl Renderer<'_> {
         position: [f32; 2],
         pressed: bool,
         trail: &[osu_skin_builder::core::preview_engine::CursorSample],
+        map_time: f64,
     ) {
         let cursor_expand = self
             .project
@@ -1220,23 +1494,27 @@ impl Renderer<'_> {
             .and_then(|ini| ini.cursor_expand)
             .unwrap_or(true);
         let expand = if pressed && cursor_expand { 1.25 } else { 1.0 };
-        let cursor_scale = 32.0 * 0.625 * expand;
-        let trail_len = trail.len().max(1);
-        for (index, sample) in trail.iter().rev().enumerate() {
-            let t = (index + 1) as f32 / trail_len as f32;
+        let cursor_scale = CURSOR_NATIVE_SIZE * expand;
+        let disjoint = self.asset("cursormiddle").is_none();
+        let fade_ms = if disjoint { 150.0 } else { 500.0 };
+        for sample in trail.iter().rev() {
+            let age = (map_time - sample.time) as f32;
+            if age <= 0.0 || age > fade_ms {
+                continue;
+            }
             let pos = self.playfield(sample.position);
-            let alpha = (t * 0.65 * 255.0) as u8;
+            let alpha = ((1.0 - age / fade_ms) * 255.0) as u8;
             if !self.draw_asset(
                 "cursortrail",
                 pos,
-                28.0 * 0.625 * (0.65 + 0.35 * t),
+                CURSOR_NATIVE_SIZE,
                 Color32::from_white_alpha(alpha),
                 0.0,
             ) {
                 self.painter.circle_filled(
                     pos,
-                    self.length(3.5 * t),
-                    Color32::from_white_alpha((t * 0.45 * 255.0) as u8),
+                    self.length(3.5),
+                    Color32::from_white_alpha(alpha / 2),
                 );
             }
         }
@@ -1245,7 +1523,7 @@ impl Renderer<'_> {
             self.draw_asset(
                 "cursormiddle",
                 centre,
-                24.0 * 0.625 * expand,
+                CURSOR_NATIVE_SIZE * expand,
                 Color32::from_white_alpha(200),
                 0.0,
             );
@@ -1542,7 +1820,7 @@ impl Renderer<'_> {
     fn asset(&self, id: &str) -> Option<AssetKey> {
         let source = self.project.selected_source(id)?;
         let element = registry::element_by_id(id)?;
-        let file = registry::first_image(source, element)?;
+        let file = registry::preview_image(source, element)?;
         Some(AssetKey::full(
             source.id,
             source.generation,
@@ -1569,7 +1847,7 @@ impl Renderer<'_> {
         let Some(element) = registry::element_by_id(id) else {
             return false;
         };
-        let files = registry::preferred_files(source, element);
+        let files = registry::preview_files(source, element);
         let Some(anchor) = files.first() else {
             return false;
         };
@@ -1641,7 +1919,7 @@ impl Renderer<'_> {
     fn draw_image(&mut self, id: &str, rect: Rect, tint: Color32, preserve_aspect: bool) -> bool {
         let key = self.project.selected_source(id).and_then(|source| {
             let element = registry::element_by_id(id)?;
-            let file = registry::first_image(source, element)?;
+            let file = registry::preview_image(source, element)?;
             Some(AssetKey::full(
                 source.id,
                 source.generation,
@@ -1682,6 +1960,7 @@ impl Renderer<'_> {
         tint: Color32,
         align: NumberAlign,
         overlap: f32,
+        native_scale: Option<f32>,
     ) -> bool {
         let Some(source) = self.project.selected_source(id) else {
             return false;
@@ -1691,7 +1970,7 @@ impl Renderer<'_> {
         for character in characters {
             let digit = character.to_digit(10);
             let path = digit
-                .and_then(|digit| registry::digit_file(source, id, digit))
+                .and_then(|digit| registry::preview_digit_file(source, id, digit))
                 .map(|file| {
                     AssetKey::full(
                         source.id,
@@ -1708,24 +1987,37 @@ impl Renderer<'_> {
             let dimensions = path
                 .as_ref()
                 .and_then(|key| self.textures.dimensions(self.context, key));
-            let (width, scale) = dimensions.map_or((rect.height() * 0.58, 1.0), |size| {
-                let scale = rect.height() / (size.y / density).max(1.0);
-                (size.x / density * scale, scale)
-            });
+            let (width, height, scale) = match (dimensions, native_scale) {
+                (Some(size), Some(scale)) => {
+                    let logical = Vec2::new(size.x / density, size.y / density);
+                    (logical.x * scale, logical.y * scale, scale)
+                }
+                (Some(size), None) => {
+                    let logical = Vec2::new(size.x / density, size.y / density);
+                    let scale = rect.height() / logical.y.max(1.0);
+                    (logical.x * scale, logical.y * scale, scale)
+                }
+                (None, Some(scale)) => (32.0 * scale, 54.0 * scale, scale),
+                (None, None) => (rect.height() * 0.58, rect.height(), 1.0),
+            };
             let advance = digit_advance(width, overlap * scale);
-            glyphs.push((path, width, advance));
+            glyphs.push((path, width, height, advance));
         }
-        let total_width = glyphs.iter().map(|(_, _, advance)| *advance).sum::<f32>()
+        let total_width = glyphs
+            .iter()
+            .map(|(_, _, _, advance)| *advance)
+            .sum::<f32>()
             - glyphs
                 .last()
-                .map_or(0.0, |(_, width, advance)| advance - width);
+                .map_or(0.0, |(_, width, _, advance)| advance - width);
         let mut x = match align {
             NumberAlign::Left => rect.left(),
             NumberAlign::Center => rect.center().x - total_width * 0.5,
             NumberAlign::Right => rect.right() - total_width,
         };
         let mut any_drawn = false;
-        for (index, (path, width, advance)) in glyphs.into_iter().enumerate() {
+        for (index, (path, width, height, advance)) in glyphs.into_iter().enumerate() {
+            let top = rect.center().y - height * 0.5;
             if let Some(path) = path {
                 let ready = matches!(
                     self.textures.state(self.context, &path),
@@ -1741,7 +2033,7 @@ impl Renderer<'_> {
                     self.context,
                     self.textures,
                     &self.painter,
-                    Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(width, rect.height())),
+                    Rect::from_min_size(Pos2::new(x, top), Vec2::new(width, height)),
                     tint,
                     true,
                 );
@@ -1750,7 +2042,7 @@ impl Renderer<'_> {
                     Pos2::new(x + width * 0.5, rect.center().y),
                     Align2::CENTER_CENTER,
                     value.chars().nth(index).unwrap_or('0').to_string(),
-                    theme::mono_font(rect.height() * 0.95),
+                    theme::mono_font(height * 0.95),
                     tint,
                 );
                 any_drawn = true;
@@ -1764,6 +2056,7 @@ impl Renderer<'_> {
 fn reference_canvas(id: &str) -> f32 {
     match id {
         "cursor" | "cursortrail" | "cursormiddle" => 32.0,
+        "sliderfollowcircle" => 256.0,
         "sliderscorepoint" => 16.0,
         "inputoverlay-key" => 48.0,
         "score-x" => 36.0,
@@ -1867,10 +2160,18 @@ fn paint_slider_ribbon(
         if index > 0 {
             let prev = base - 3;
             mesh.indices.extend_from_slice(&[
-                prev, prev + 1, base,
-                prev + 1, base + 1, base,
-                prev + 1, prev + 2, base + 1,
-                prev + 2, base + 2, base + 1,
+                prev,
+                prev + 1,
+                base,
+                prev + 1,
+                base + 1,
+                base,
+                prev + 1,
+                prev + 2,
+                base + 1,
+                prev + 2,
+                base + 2,
+                base + 1,
             ]);
         }
     }
@@ -1903,4 +2204,61 @@ fn fit_rect(bounds: Rect, image_size: Vec2) -> Rect {
 
 fn rgb(colour: [u8; 3]) -> Color32 {
     Color32::from_rgb(colour[0], colour[1], colour[2])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loads_first_existing_reference_file_and_resolves_relative_paths() {
+        let directory = tempfile::tempdir().unwrap();
+        let assets = directory.path().join("test-assets");
+        std::fs::create_dir_all(&assets).unwrap();
+        let map = assets.join("map.osu");
+        let shot = assets.join("frame.png");
+        std::fs::write(&map, b"osu file format v14").unwrap();
+        std::fs::write(&shot, b"png").unwrap();
+        let json = assets.join("reference_cases.json");
+        std::fs::write(
+            &json,
+            r#"[{
+                "map_hash": "fixture",
+                "difficulty_path": "map.osu",
+                "time_ms": 14650,
+                "screenshot_path": "frame.png",
+                "playfield_rect": [64.0, 48.0, 512.0, 384.0],
+                "notes": "fixture"
+            }]"#,
+        )
+        .unwrap();
+
+        let missing = directory.path().join("missing.json");
+        let cases = load_reference_cases_from(&[missing, json]);
+        assert_eq!(cases.len(), 1);
+        assert_eq!(cases[0].difficulty_path, map);
+        assert_eq!(cases[0].screenshot_path, shot);
+        assert_eq!(cases[0].time_ms, 14650.0);
+    }
+
+    #[test]
+    fn missing_reference_files_yield_empty_list() {
+        let directory = tempfile::tempdir().unwrap();
+        let cases = load_reference_cases_from(&[directory.path().join("nope.json")]);
+        assert!(cases.is_empty());
+    }
+
+    #[test]
+    fn layout_cursor_hits_circles_on_time() {
+        for (position, _, hit) in LAYOUT_CIRCLES {
+            assert_eq!(layout_cursor_position(hit), position);
+        }
+        assert_eq!(layout_cursor_position(LAYOUT_SLIDER_HIT), SLIDER_PATH[0]);
+        assert_eq!(layout_slider_progress(LAYOUT_SLIDER_HIT), 0.0);
+        let after_hit = LAYOUT_SLIDER_HIT + 0.05;
+        assert_eq!(
+            layout_cursor_position(after_hit),
+            cubic_point(SLIDER_PATH, layout_slider_progress(after_hit))
+        );
+    }
 }

@@ -1,4 +1,4 @@
-﻿use eframe::egui::{self, Align, Id, Layout, Order, RichText, Sense, Stroke, Vec2};
+use eframe::egui::{self, Align, Id, Layout, Order, RichText, Sense, Stroke, Vec2};
 use osu_skin_builder::core::{
     model::{BackgroundMode, PreviewTab},
     registry,
@@ -8,8 +8,7 @@ use super::{
     super::{
         icons::Icon,
         motion::{Easing, timing},
-        preview,
-        theme,
+        preview, theme,
         widgets::{self, ButtonStyle},
     },
     SkinBuilderApp,
@@ -119,7 +118,10 @@ impl SkinBuilderApp {
                 if transition >= 1.0 {
                     self.previous_preview_tab = None;
                 }
-                if self.preview_options_open && scene_rect.width() > 80.0 && scene_rect.height() > 80.0 {
+                if self.preview_options_open
+                    && scene_rect.width() > 80.0
+                    && scene_rect.height() > 80.0
+                {
                     let overlay_width = (scene_rect.width() - 24.0).clamp(240.0, 420.0);
                     let pos = egui::pos2(
                         scene_rect.right() - overlay_width - 12.0,
@@ -861,11 +863,17 @@ impl SkinBuilderApp {
                             self.settings.danser_path = Some(path);
                             self.save_settings(context);
                         }
-                        let has_danser = self
-                            .settings
-                            .danser_path
-                            .as_ref()
-                            .is_some_and(|p| p.is_file());
+                        let has_danser = self.settings.resolved_danser_path().is_some();
+                        if !has_danser {
+                            ui.label(
+                                RichText::new("нет danser-cli")
+                                    .font(theme::body_font(11.0))
+                                    .color(theme::WARNING),
+                            )
+                            .on_hover_text(
+                                "Укажите путь к danser-cli.exe. Обычно это E:\\danser\\danser-cli.exe.",
+                            );
+                        }
                         if widgets::button(
                             ui,
                             &mut self.motion,
@@ -878,7 +886,7 @@ impl SkinBuilderApp {
                         )
                         .on_hover_text("Снять точный кадр через danser-cli (-ss)")
                         .clicked()
-                            && let Some(danser_exe) = self.settings.danser_path.clone()
+                            && let Some(danser_exe) = self.settings.resolved_danser_path()
                         {
                             let project = self.project.clone();
                             let map_md5 = self
@@ -918,7 +926,7 @@ impl SkinBuilderApp {
                         )
                         .on_hover_text("Открыть активную карту/реплей в отдельном окне danser")
                         .clicked()
-                            && let Some(danser_exe) = self.settings.danser_path.clone()
+                            && let Some(danser_exe) = self.settings.resolved_danser_path()
                         {
                             let project = self.project.clone();
                             let map_md5 = self
@@ -1101,5 +1109,4 @@ impl SkinBuilderApp {
         });
         ui.add_space(4.0);
     }
-
 }

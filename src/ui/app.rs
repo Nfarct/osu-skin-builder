@@ -619,10 +619,19 @@ impl SkinBuilderApp {
                                 .unwrap_or_else(|| "Карта загружена".into());
                             self.preview_session.set_map_set(set);
                             self.playback.playing = false;
+                            if let Some(time_ms) = self.reference.pending_seek_ms.take() {
+                                self.preview_session.seek(time_ms);
+                                self.preview_session.state.playing = false;
+                                self.reference.timestamp_ms = time_ms;
+                                self.reference.enabled = true;
+                            }
                             self.status = format!("{title}. Выберите сложность и реплей.");
                             self.push_toast(context, Severity::Success, "Карта загружена", title);
                         }
-                        Err(error) => self.show_error("Не удалось открыть карту", error, context),
+                        Err(error) => {
+                            self.reference.pending_seek_ms = None;
+                            self.show_error("Не удалось открыть карту", error, context);
+                        }
                     }
                 }
                 Message::ReplayLibraryLoaded(result) => match result {
@@ -2700,6 +2709,7 @@ impl SkinBuilderApp {
 
     /// Открывает карту или набор .osz в фоне (без файлового I/O в UI-потоке).
     fn spawn_map(&mut self, path: PathBuf) {
+        self.reference.pending_seek_ms = None;
         self.preview_session.map_request = self.preview_session.map_request.wrapping_add(1);
         let request = self.preview_session.map_request;
         let cache = self.preview_session.cache_root.clone();
@@ -3172,15 +3182,41 @@ impl SkinBuilderApp {
                         if let Some(index) = chosen
                             && let Some(case) = self.reference.cases.get(index).cloned()
                         {
-                            self.reference.screenshot_path = Some(case.screenshot_path);
-                            self.reference.timestamp_ms = case.time_ms;
-                            self.reference.enabled = true;
-                            self.preview_session.state.playing = false;
-                            self.preview_session.seek(case.time_ms);
+                            self.apply_reference_case(case);
                         }
                     });
+                } else {
+                    ui.label(
+                        RichText::new(
+                            "Эталоны не найдены. Положите reference_cases.json в %APPDATA%\\osu-skin-builder\\ или в test-assets рядом с проектом.",
+                        )
+                        .font(theme::body_font(11.0))
+                        .color(theme::TEXT_TERTIARY),
+                    );
                 }
             });
+    }
+
+    fn apply_reference_case(&mut self, case: preview::ReferenceCase) {
+        self.reference.screenshot_path = Some(case.screenshot_path.clone());
+        self.reference.timestamp_ms = case.time_ms;
+        self.reference.enabled = true;
+        self.preview_session.state.playing = false;
+        let same_map = self.preview_session.current_map().is_some_and(|map| {
+            map.source == case.difficulty_path
+                || map
+                    .source
+                    .canonicalize()
+                    .ok()
+                    .zip(case.difficulty_path.canonicalize().ok())
+                    .is_some_and(|(left, right)| left == right)
+        });
+        if case.difficulty_path.is_file() && !same_map {
+            self.spawn_map(case.difficulty_path);
+            self.reference.pending_seek_ms = Some(case.time_ms);
+        } else {
+            self.preview_session.seek(case.time_ms);
+        }
     }
 
     fn settings_drawer(&mut self, context: &egui::Context) {
@@ -3466,6 +3502,49 @@ impl SkinBuilderApp {
                                     &mut self.settings.preview.show_hud,
                                     "HUD",
                                 );
+                                ui.add_space(8.0);
+                                ui.label(
+                                    RichText::new("danser-cli.exe").color(theme::TEXT_SECONDARY),
+                                );
+                                let danser_label = self
+                                    .settings
+                                    .danser_path
+                                    .as_ref()
+                                    .map(|path| path.display().to_string())
+                                    .unwrap_or_else(|| r"E:\danser\danser-cli.exe".into());
+                                if widgets::button(
+                                    ui,
+                                    &mut self.motion,
+                                    Id::new("settings_pick_danser"),
+                                    Some(Icon::Folder),
+                                    danser_label,
+                                    ButtonStyle::Secondary,
+                                    true,
+                                    Vec2::new(ui.available_width(), 34.0),
+                                )
+                                .clicked()
+                                    && let Some(path) = rfd::FileDialog::new()
+                                        .set_title("Выберите danser-cli.exe")
+                                        .add_filter("Executable", &["exe"])
+                                        .pick_file()
+                                {
+                                    self.settings.danser_path = Some(path);
+                                    changed = true;
+                                }
+                                if !self
+                                    .settings
+                                    .danser_path
+                                    .as_ref()
+                                    .is_some_and(|path| path.is_file())
+                                {
+                                    ui.label(
+                                        RichText::new(
+                                            "danser не найден. Укажите danser-cli.exe, обычно E:\\danser\\danser-cli.exe.",
+                                        )
+                                        .font(theme::body_font(11.0))
+                                        .color(theme::WARNING),
+                                    );
+                                }
                                 let half = self.settings.preview.playback_speed < 0.75;
                                 if widgets::button(
                                     ui,

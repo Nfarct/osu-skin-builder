@@ -17,6 +17,7 @@ use osu_skin_builder::core::{
     exporter::{ExportReport, export_skin, validate_export},
     importer::import_path,
     model::{AssetKind, Category, PreviewTab, Project},
+    osu_install,
     preview_engine::{
         ReplayLibraryEntry, ReplayLibraryPrefs, ReplayTrack, SongsIndex, build_songs_index,
         load_replay_prefs, load_songs_index, replay_compatibility, save_replay_prefs,
@@ -379,8 +380,6 @@ enum Message {
         )>,
     ),
     SongsIndexBuilt(u64, SongsIndex),
-    DanserFrameReady(Result<PathBuf, String>),
-    DanserLaunched(Result<(), String>),
 }
 
 impl SkinBuilderApp {
@@ -519,6 +518,7 @@ impl SkinBuilderApp {
                             self.disable_intro();
                         }
                         self.settings = settings;
+                        self.sync_osu_install_settings();
                         self.init_ready = true;
                     }
                     Err(error) => {
@@ -793,28 +793,6 @@ impl SkinBuilderApp {
                     }
                     self.songs_index = Some(index);
                 }
-                Message::DanserFrameReady(result) => match result {
-                    Ok(path) => {
-                        self.reference.screenshot_path = Some(path);
-                        self.reference.enabled = true;
-                        self.reference.opacity = 1.0;
-                        self.status = "Кадр danser загружен поверх предпросмотра.".into();
-                        self.push_toast(
-                            context,
-                            Severity::Success,
-                            "danser",
-                            "Точный кадр отрендерен",
-                        );
-                    }
-                    Err(error) => self.show_error("Ошибка рендера danser", error, context),
-                },
-                Message::DanserLaunched(result) => match result {
-                    Ok(()) => {
-                        self.status = "danser запущен с активной картой/реплеем и скином.".into();
-                        self.push_toast(context, Severity::Info, "danser", "Окно danser запущено");
-                    }
-                    Err(error) => self.show_error("Ошибка запуска danser", error, context),
-                },
             }
             context.request_repaint();
         }
@@ -880,7 +858,30 @@ impl SkinBuilderApp {
                 "Настройки не сохранены",
                 error.to_string(),
             );
+        } else {
+            self.sync_osu_install_settings();
         }
+    }
+
+    fn sync_osu_install_settings(&mut self) {
+        preview::set_reference_osu_install(self.settings.resolved_osu_install_path());
+        self.reference.cases = preview::reload_reference_cases();
+    }
+
+    fn recompute_reference_diff(&mut self) {
+        let (Some(reference), Some(hypothesis)) = (
+            self.reference.screenshot_path.as_deref(),
+            self.reference.compare_path.as_deref(),
+        ) else {
+            self.reference.diff_percent = None;
+            return;
+        };
+        self.reference.diff_percent = osu_skin_builder::core::reference_diff::compare_files(
+            reference,
+            hypothesis,
+            self.reference.playfield_rect,
+        )
+        .ok();
     }
 
     fn import_archive(&mut self) {
@@ -2770,10 +2771,17 @@ impl SkinBuilderApp {
     }
 
     fn choose_songs_index(&mut self) {
-        if let Some(path) = rfd::FileDialog::new()
-            .set_title("Папка osu! Songs для фонового индекса")
-            .pick_folder()
-        {
+        let default_songs = self
+            .settings
+            .resolved_osu_install_path()
+            .map(|root| osu_install::songs_dir(&root))
+            .filter(|path| path.is_dir());
+        let path = default_songs.or_else(|| {
+            rfd::FileDialog::new()
+                .set_title("Папка osu! Songs для фонового индекса")
+                .pick_folder()
+        });
+        if let Some(path) = path {
             self.songs_index_request = self.songs_index_request.wrapping_add(1);
             let request = self.songs_index_request;
             let sender = self.sender.clone();
@@ -3108,6 +3116,51 @@ impl SkinBuilderApp {
                     {
                         self.reference.screenshot_path = Some(path);
                         self.reference.enabled = true;
+                        self.recompute_reference_diff();
+                    }
+                    if widgets::button(
+                        ui,
+                        &mut self.motion,
+                        Id::new("reference_pick_compare"),
+                        Some(Icon::Folder),
+                        "Кадр OSB…",
+                        ButtonStyle::Secondary,
+                        true,
+                        Vec2::new(96.0, 26.0),
+                    )
+                    .on_hover_text("Второй скрин того же разрешения для числового diff (F12 в игре + экспорт preview)")
+                    .clicked()
+                        && let Some(path) = rfd::FileDialog::new()
+                            .add_filter("Изображения", &["png", "jpg", "jpeg", "webp"])
+                            .pick_file()
+                    {
+                        self.reference.compare_path = Some(path);
+                        self.recompute_reference_diff();
+                    }
+                    if widgets::button(
+                        ui,
+                        &mut self.motion,
+                        Id::new("reference_compute_diff"),
+                        None,
+                        "Diff %",
+                        ButtonStyle::Ghost,
+                        self.reference.screenshot_path.is_some()
+                            && self.reference.compare_path.is_some(),
+                        Vec2::new(52.0, 26.0),
+                    )
+                    .clicked()
+                    {
+                        self.recompute_reference_diff();
+                    }
+                    if let Some(percent) = self.reference.diff_percent {
+                        ui.label(
+                            RichText::new(format!("{percent:.1}%"))
+                                .font(theme::mono_font(11.0))
+                                .color(theme::TEXT_SECONDARY),
+                        )
+                        .on_hover_text(
+                            "Доля пикселей playfield с заметным отличием яркости (эталон osu! vs кадр OSB)",
+                        );
                     }
                     ui.label(
                         RichText::new("Время (мс):")
@@ -3183,8 +3236,10 @@ impl SkinBuilderApp {
 
     fn apply_reference_case(&mut self, case: preview::ReferenceCase) {
         self.reference.screenshot_path = Some(case.screenshot_path.clone());
+        self.reference.playfield_rect = case.playfield_rect;
         self.reference.timestamp_ms = case.time_ms;
         self.reference.enabled = true;
+        self.reference.diff_percent = None;
         self.preview_session.state.playing = false;
         let same_map = self.preview_session.current_map().is_some_and(|map| {
             map.source == case.difficulty_path

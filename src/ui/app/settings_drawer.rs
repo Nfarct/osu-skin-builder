@@ -1,5 +1,5 @@
 use eframe::egui::{self, Align, Color32, Id, Layout, RichText, Sense, Stroke, Vec2};
-use osu_skin_builder::core::model::BackgroundMode;
+use osu_skin_builder::core::{model::BackgroundMode, osu_install};
 
 use super::{
     super::{
@@ -297,47 +297,118 @@ impl SkinBuilderApp {
                                     "HUD",
                                 );
                                 ui.add_space(8.0);
+                                settings_heading(ui, "osu! stable");
                                 ui.label(
-                                    RichText::new("danser-cli.exe").color(theme::TEXT_SECONDARY),
+                                    RichText::new("Папка osu! (корень с osu!.exe)")
+                                        .color(theme::TEXT_SECONDARY),
                                 );
-                                let danser_label = self
+                                let osu_label = self
                                     .settings
-                                    .danser_path
-                                    .as_ref()
+                                    .resolved_osu_install_path()
                                     .map(|path| path.display().to_string())
-                                    .unwrap_or_else(|| r"E:\danser\danser-cli.exe".into());
+                                    .unwrap_or_else(|| "Не найдена".into());
                                 if widgets::button(
                                     ui,
                                     &mut self.motion,
-                                    Id::new("settings_pick_danser"),
+                                    Id::new("settings_pick_osu_install"),
                                     Some(Icon::Folder),
-                                    danser_label,
+                                    osu_label,
                                     ButtonStyle::Secondary,
                                     true,
                                     Vec2::new(ui.available_width(), 28.0),
                                 )
                                 .clicked()
                                     && let Some(path) = rfd::FileDialog::new()
-                                        .set_title("Выберите danser-cli.exe")
-                                        .add_filter("Executable", &["exe"])
-                                        .pick_file()
+                                        .set_title("Выберите папку osu!")
+                                        .pick_folder()
                                 {
-                                    self.settings.danser_path = Some(path);
+                                    self.settings.osu_install_path = Some(path);
                                     changed = true;
                                 }
-                                if !self
-                                    .settings
-                                    .danser_path
-                                    .as_ref()
-                                    .is_some_and(|path| path.is_file())
-                                {
+                                if self.settings.resolved_osu_install_path().is_none() {
                                     ui.label(
                                         RichText::new(
-                                            "danser не найден. Укажите danser-cli.exe, обычно E:\\danser\\danser-cli.exe.",
+                                            "Укажите E:\\osu! (или %LOCALAPPDATA%\\osu!) для эталонов и Songs.",
                                         )
                                         .font(theme::body_font(11.0))
                                         .color(theme::WARNING),
                                     );
+                                } else if let Some(root) =
+                                    self.settings.resolved_osu_install_path()
+                                {
+                                    ui.horizontal_wrapped(|ui| {
+                                        for (id, label, path) in [
+                                            (
+                                                "open_osu_songs",
+                                                "Songs",
+                                                osu_install::songs_dir(&root),
+                                            ),
+                                            (
+                                                "open_osu_replays",
+                                                "Replays",
+                                                osu_install::replays_dir(&root),
+                                            ),
+                                            (
+                                                "open_osu_skins",
+                                                "Skins",
+                                                osu_install::skins_dir(&root),
+                                            ),
+                                        ] {
+                                            if widgets::button(
+                                                ui,
+                                                &mut self.motion,
+                                                Id::new(id),
+                                                None,
+                                                label,
+                                                ButtonStyle::Ghost,
+                                                path.is_dir(),
+                                                Vec2::new(72.0, 26.0),
+                                            )
+                                            .clicked()
+                                            {
+                                                open_in_explorer(&path);
+                                            }
+                                        }
+                                    });
+                                    let skin = osu_install::skin_folder_name(&root)
+                                        .unwrap_or_else(|| "не указан".into());
+                                    let dim = osu_install::dim_level(&root)
+                                        .map(|value| format!("{value:.0}"))
+                                        .unwrap_or_else(|| "?".into());
+                                    let hr = match osu_install::high_resolution(&root) {
+                                        Some(true) => "вкл",
+                                        Some(false) => "выкл",
+                                        None => "?",
+                                    };
+                                    let snake = match osu_install::snaking_sliders(&root) {
+                                        Some(true) => "вкл",
+                                        Some(false) => "выкл",
+                                        None => "?",
+                                    };
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "cfg: Skin {skin} · Dim {dim} · HR {hr} · Snake {snake}"
+                                        ))
+                                        .font(theme::body_font(11.0))
+                                        .color(theme::TEXT_TERTIARY),
+                                    );
+                                    if let Some(cfg_dim) = osu_install::dim_level(&root)
+                                        && widgets::button(
+                                            ui,
+                                            &mut self.motion,
+                                            Id::new("settings_apply_osu_dim"),
+                                            None,
+                                            format!("Взять Dim из osu! ({cfg_dim:.0})"),
+                                            ButtonStyle::Ghost,
+                                            true,
+                                            Vec2::new(ui.available_width(), 26.0),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.settings.preview.background_dim =
+                                            (cfg_dim / 100.0).clamp(0.0, 1.0);
+                                        changed = true;
+                                    }
                                 }
                                 let half = self.settings.preview.playback_speed < 0.75;
                                 if widgets::button(
@@ -462,5 +533,16 @@ fn setting_toggle(
         true
     } else {
         false
+    }
+}
+
+fn open_in_explorer(path: &std::path::Path) {
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("explorer").arg(path).spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
     }
 }

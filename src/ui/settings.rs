@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use osu_skin_builder::core::model::PreviewSettings;
+use osu_skin_builder::core::{model::PreviewSettings, osu_install};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -15,20 +15,19 @@ pub struct UiSettings {
     pub show_intro: bool,
     pub decorative_effects: bool,
     pub preview_volume: f32,
-    pub danser_path: Option<PathBuf>,
+    pub osu_install_path: Option<PathBuf>,
     pub preview: PreviewSettings,
 }
 
 impl Default for UiSettings {
     fn default() -> Self {
-        let default_danser = Self::default_danser_path();
         Self {
             interface_scale: 1.0,
             reduced_motion: false,
             show_intro: true,
             decorative_effects: true,
             preview_volume: 0.35,
-            danser_path: default_danser.is_file().then_some(default_danser),
+            osu_install_path: osu_install::resolve_root(None),
             preview: PreviewSettings::default(),
         }
     }
@@ -75,20 +74,15 @@ impl UiSettings {
         } else {
             1.0
         };
-        settings.danser_path = settings.resolved_danser_path();
+        settings.osu_install_path = settings.resolved_osu_install_path();
         Ok(settings)
     }
 
-    pub fn default_danser_path() -> PathBuf {
-        PathBuf::from(r"E:\danser\danser-cli.exe")
-    }
-
-    pub fn resolved_danser_path(&self) -> Option<PathBuf> {
-        if let Some(path) = self.danser_path.as_ref().filter(|path| path.is_file()) {
+    pub fn resolved_osu_install_path(&self) -> Option<PathBuf> {
+        if let Some(path) = self.osu_install_path.as_ref().filter(|path| path.is_dir()) {
             return Some(path.clone());
         }
-        let default = Self::default_danser_path();
-        default.is_file().then_some(default)
+        osu_install::resolve_root(None)
     }
 
     pub fn save(&self, path: &Path) -> Result<(), SettingsError> {
@@ -114,7 +108,7 @@ mod tests {
             show_intro: false,
             decorative_effects: false,
             preview_volume: 0.45,
-            danser_path: None,
+            osu_install_path: None,
             preview: PreviewSettings {
                 background_dim: 0.4,
                 circle_size: 6.0,
@@ -136,23 +130,5 @@ mod tests {
                 .unwrap()
                 .contains("selections")
         );
-    }
-
-    #[test]
-    fn missing_danser_path_falls_back_to_default_when_present() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("settings.json");
-        let settings = UiSettings {
-            danser_path: None,
-            ..UiSettings::default()
-        };
-        settings.save(&path).unwrap();
-        let loaded = UiSettings::load(&path).unwrap();
-        let default = UiSettings::default_danser_path();
-        if default.is_file() {
-            assert_eq!(loaded.danser_path.as_deref(), Some(default.as_path()));
-        } else {
-            assert!(loaded.danser_path.is_none());
-        }
     }
 }

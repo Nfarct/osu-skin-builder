@@ -257,7 +257,7 @@ pub fn evaluate_scene_with_manual<'a>(
                         angle,
                     )
                 }
-                HitObjectKind::Spinner => ([256.0, 192.0], None, None),
+                HitObjectKind::Spinner => (object.position, None, None),
             };
             let position = [
                 base_pos[0] + stack_offset[0],

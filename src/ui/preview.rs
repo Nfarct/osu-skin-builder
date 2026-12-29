@@ -1,11 +1,14 @@
 use std::{
     path::{Path, PathBuf},
+    sync::Mutex,
     time::Duration,
 };
 
 use eframe::egui::{self, Align2, Color32, Id, Pos2, Rect, Sense, Shape, Stroke, Vec2};
+
 use osu_skin_builder::core::{
     model::{BackgroundMode, Category, PreviewTab, Project},
+    osu_install,
     preview::{
         DEMO_DURATION, LOGICAL_HEIGHT, LOGICAL_WIDTH, SceneTransform, approach_scale,
         circle_radius, cubic_point, digit_advance, hit_alpha, hit_circle_overlap,
@@ -146,6 +149,10 @@ pub struct ReferenceOverlay {
     pub open: bool,
     pub enabled: bool,
     pub screenshot_path: Option<PathBuf>,
+    /// Кадр OSB (экспорт/второй скрин) для числового diff с эталоном osu!.
+    pub compare_path: Option<PathBuf>,
+    pub diff_percent: Option<f32>,
+    pub playfield_rect: [f32; 4],
     pub timestamp_ms: f64,
     pub opacity: f32,
     pub show_playfield_bounds: bool,
@@ -155,25 +162,37 @@ pub struct ReferenceOverlay {
     pub pending_seek_ms: Option<f64>,
 }
 
+static REFERENCE_OSU_ROOT: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Корень osu! из настроек; влияет на поиск карт в `reference_cases.json`.
+pub fn set_reference_osu_install(root: Option<PathBuf>) {
+    if let Ok(mut slot) = REFERENCE_OSU_ROOT.lock() {
+        *slot = root;
+    }
+}
+
+pub fn reload_reference_cases() -> Vec<ReferenceCase> {
+    load_reference_cases_from(&reference_case_candidates())
+}
+
 impl Default for ReferenceOverlay {
     fn default() -> Self {
         Self {
             open: false,
             enabled: false,
             screenshot_path: None,
+            compare_path: None,
+            diff_percent: None,
+            playfield_rect: [64.0, 56.0, 512.0, 384.0],
             timestamp_ms: 0.0,
             opacity: 0.45,
             show_playfield_bounds: true,
             show_object_centers: true,
             difference_mode: false,
-            cases: load_reference_cases(),
+            cases: reload_reference_cases(),
             pending_seek_ms: None,
         }
     }
-}
-
-fn load_reference_cases() -> Vec<ReferenceCase> {
-    load_reference_cases_from(&reference_case_candidates())
 }
 
 fn load_reference_cases_from(candidates: &[PathBuf]) -> Vec<ReferenceCase> {
@@ -237,6 +256,12 @@ fn resolve_case_path(raw: &Path, json_dir: &Path) -> PathBuf {
     if raw.is_absolute() {
         return raw.to_path_buf();
     }
+    for root in osu_install_roots() {
+        let candidate = osu_install::resolve_under_install(&root, raw);
+        if candidate.exists() {
+            return candidate;
+        }
+    }
     for base in case_path_bases(json_dir) {
         let candidate = base.join(raw);
         if candidate.exists() {
@@ -264,18 +289,8 @@ fn case_path_bases(json_dir: &Path) -> Vec<PathBuf> {
 }
 
 fn osu_install_roots() -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    let local = PathBuf::from(r"E:\osu!");
-    if local.is_dir() {
-        roots.push(local);
-    }
-    if let Some(appdata) = std::env::var_os("LOCALAPPDATA") {
-        let installed = PathBuf::from(appdata).join("osu!");
-        if installed.is_dir() {
-            roots.push(installed);
-        }
-    }
-    roots
+    let override_root = REFERENCE_OSU_ROOT.lock().ok().and_then(|g| g.clone());
+    osu_install::candidate_roots(override_root.as_deref())
 }
 
 fn dedup_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
@@ -979,21 +994,18 @@ impl Renderer<'_> {
                     }
                 }
                 HitObjectKind::Spinner => {
-                    let centre = self.screen([320.0, 240.0]);
-                    let size = Vec2::splat(self.length(360.0));
+                    let centre =
+                        self.playfield(map_point(evaluated.position[0], evaluated.position[1]));
+                    let diameter = self.length(385.0 - scene.circle_size * 6.0).max(200.0);
+                    let size = Vec2::splat(diameter);
                     let tint = Color32::from_white_alpha((evaluated.alpha * 255.0) as u8);
-                    if !self.draw_image_centred("spinner-circle", centre, size, tint) {
-                        self.painter.circle_stroke(
-                            centre,
-                            self.length(160.0),
-                            Stroke::new(self.length(12.0).max(1.0), tint),
-                        );
-                    }
+                    let _ = self.draw_image("spinner-background", self.rect, tint, false);
                     let total = (evaluated.object.end_time - evaluated.object.start_time).max(1.0);
+                    let elapsed = (scene.map_time - evaluated.object.start_time).max(0.0);
                     let remaining = ((evaluated.object.end_time - scene.map_time) / total)
                         .clamp(0.0, 1.0) as f32;
                     if remaining > 0.0 {
-                        let approach = Vec2::splat(self.length(360.0 * remaining));
+                        let approach = size * remaining;
                         if !self.draw_image_centred(
                             "spinner-approachcircle",
                             centre,
@@ -1002,11 +1014,44 @@ impl Renderer<'_> {
                         ) {
                             self.painter.circle_stroke(
                                 centre,
-                                self.length(160.0 * remaining),
+                                approach.x * 0.5,
                                 Stroke::new(self.length(3.0).max(1.0), tint),
                             );
                         }
                     }
+                    if !self.draw_image_centred("spinner-circle", centre, size, tint) {
+                        self.painter.circle_stroke(
+                            centre,
+                            diameter * 0.5,
+                            Stroke::new(self.length(12.0).max(1.0), tint),
+                        );
+                    }
+                    let spin_phase = (elapsed / 1000.0 * std::f64::consts::TAU) as f32;
+                    if !self.draw_animated_rotated(
+                        "spinner-spin",
+                        centre,
+                        diameter * 0.35,
+                        tint,
+                        spin_phase,
+                    ) {
+                        let _ = self.draw_animated("spinner-spin", centre, diameter * 0.35, tint);
+                    }
+                    let metre_w = self.rect.width() - self.length(40.0);
+                    let _ = self.draw_image(
+                        "spinner-metre",
+                        Rect::from_min_size(
+                            self.rect.left_bottom() - Vec2::new(0.0, self.length(58.0)),
+                            Vec2::new(metre_w.max(80.0), self.length(24.0)),
+                        ),
+                        tint,
+                        true,
+                    );
+                    let _ = self.draw_image_centred(
+                        "spinner-osu",
+                        centre,
+                        Vec2::splat(self.length(58.0)),
+                        tint,
+                    );
                 }
             }
             if let HitObjectKind::Slider(slider) = &evaluated.object.kind {
@@ -2226,7 +2271,7 @@ mod tests {
                 "difficulty_path": "map.osu",
                 "time_ms": 14650,
                 "screenshot_path": "frame.png",
-                "playfield_rect": [64.0, 48.0, 512.0, 384.0],
+                "playfield_rect": [64.0, 56.0, 512.0, 384.0],
                 "notes": "fixture"
             }]"#,
         )

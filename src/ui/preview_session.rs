@@ -10,7 +10,7 @@ pub struct PreviewSession {
     pub map_set: Option<BeatmapSetDocument>,
     pub map_index: usize,
     pub replay: Option<ReplayTrack>,
-    /// Исходный путь к активному файлу `.osr` (для `danser` и повторной синхронизации).
+    /// Исходный путь к активному файлу `.osr` (библиотека реплеев и повторная синхронизация).
     pub replay_path: Option<PathBuf>,
     /// Реплей выбран вручную из библиотеки: MD5 мог не совпасть,
     /// поэтому в интерфейсе показывается предупреждение.

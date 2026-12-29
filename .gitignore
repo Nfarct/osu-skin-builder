@@ -3,6 +3,7 @@
 /.cargo
 /.rustup
 /.tools
+/.tmp
 /artifacts
 /recovery-backups
 /test-assets

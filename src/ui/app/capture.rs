@@ -655,7 +655,8 @@ impl Capture {
                 ));
                 app.preview_session.set_mode(PreviewMode::Map);
                 app.preview_session.seek(self.real_seek_ms);
-                app.preview_session.state.playing = true;
+                let hold = std::env::var_os("OSB_CAPTURE_PAUSE").is_some();
+                app.preview_session.state.playing = !hold;
                 if let Some(path) = self.real_replay.clone() {
                     match ReplayTrack::load(&path) {
                         Ok(replay) => {
@@ -691,14 +692,24 @@ impl Capture {
                 }
                 self.real_seek_ms = app.preview_session.state.time;
                 self.real_before_time = app.preview_session.state.time;
-                self.notes.push(format!(
-                    "Воспроизведение с {:.0} мс, скорость {:.2}, rate {:.2}; ожидание 0.9 с.",
-                    self.real_before_time,
-                    app.preview_session.audio_speed(),
-                    app.preview_session.replay_rate()
-                ));
-                self.stage = 202;
-                self.wait(0.9);
+                if hold {
+                    self.notes.push(format!(
+                        "Пауза на {:.0} мс для эталонного кадра.",
+                        self.real_before_time
+                    ));
+                    self.stage = 203;
+                    // Тост «Карта загружена» держится 5.5 с и закрывает низ playfield.
+                    self.wait(6.2);
+                } else {
+                    self.notes.push(format!(
+                        "Воспроизведение с {:.0} мс, скорость {:.2}, rate {:.2}; ожидание 0.9 с.",
+                        self.real_before_time,
+                        app.preview_session.audio_speed(),
+                        app.preview_session.replay_rate()
+                    ));
+                    self.stage = 202;
+                    self.wait(0.9);
+                }
             }
             202 => {
                 if Instant::now() < self.deadline {

@@ -1,6 +1,5 @@
 mod app;
 mod audio;
-mod danser;
 mod icons;
 mod intro;
 mod motion;

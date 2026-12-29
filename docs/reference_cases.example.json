@@ -1,10 +1,26 @@
 [
   {
     "map_hash": "dead_end_ar10_bullshit",
-    "difficulty_path": "Songs/105289 Helblinde - Dead End/Helblinde - Dead End (Cancel) [AR10 Bullshit].osu",
-    "time_ms": 14650,
+    "difficulty_path": "Songs\\105289 Helblinde - Dead End\\Helblinde - Dead End (Cancel) [AR10 Bullshit].osu",
+    "time_ms": 42500,
     "screenshot_path": "dead_end_ar10_14650.png",
-    "playfield_rect": [64.0, 48.0, 512.0, 384.0],
-    "notes": "Helblinde - Dead End [AR10 Bullshit] @ 14.650s"
+    "playfield_rect": [64.0, 56.0, 512.0, 384.0],
+    "notes": "Helblinde - Dead End [AR10 Bullshit], combo 42x, около 42.500s. Имя файла историческое."
+  },
+  {
+    "map_hash": "mynarco_fated_despair",
+    "difficulty_path": "Songs\\1129947 positive MAD-crew - Mynarco Addiction\\positive MAD-crew - Mynarco Addiction (Astronic) [Fated Despair].osu",
+    "time_ms": 442,
+    "screenshot_path": "mynarco_spinner_442.png",
+    "playfield_rect": [64.0, 56.0, 512.0, 384.0],
+    "notes": "Mynarco Addiction [Fated Despair] spinner @ 0.442s"
+  },
+  {
+    "map_hash": "new_beginnings_tutorial",
+    "difficulty_path": "Songs\\1011011 nekodex - new beginnings\\nekodex - new beginnings (pishifat) [tutorial].osu",
+    "time_ms": 3000,
+    "screenshot_path": "new_beginnings_3000.png",
+    "playfield_rect": [64.0, 56.0, 512.0, 384.0],
+    "notes": "nekodex - new beginnings [tutorial] @ 3.000s"
   }
 ]

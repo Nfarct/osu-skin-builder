@@ -52,7 +52,7 @@ pub fn button(
             }
             ButtonStyle::Ghost => (
                 Color32::TRANSPARENT,
-                theme::SURFACE_SECONDARY,
+                theme::SURFACE_RAISED,
                 theme::TEXT_SECONDARY,
             ),
             ButtonStyle::AccentSurface => (
@@ -127,76 +127,11 @@ pub fn button(
     .inner
 }
 
-pub fn nav_row(
-    ui: &mut Ui,
-    motion: &mut Motion,
-    id: Id,
-    label: &str,
-    count: &str,
-    selected: bool,
-) -> Response {
-    let (rect, _) = ui.allocate_exact_size(
-        Vec2::new(ui.available_width(), theme::size::NAV_ROW),
-        Sense::hover(),
-    );
-    let response = ui.interact(rect, id, Sense::click());
-    let hover = motion.value(
-        ui.ctx(),
-        Id::new((id, "hover")),
-        flag(response.hovered()),
-        timing::MICRO,
-        Easing::EaseOutCubic,
-    );
-    let base = if selected {
-        theme::ACCENT_SURFACE
-    } else {
-        Color32::TRANSPARENT
-    };
-    let hovered = if selected {
-        theme::ACCENT_SURFACE_HOVER
-    } else {
-        theme::SURFACE_SECONDARY
-    };
-    ui.painter()
-        .rect_filled(rect, 7, theme::mix(base, hovered, hover));
-    if response.has_focus() {
-        ui.painter().rect_stroke(
-            rect,
-            7,
-            Stroke::new(1.0_f32, theme::ACCENT),
-            egui::StrokeKind::Inside,
-        );
-    }
-    let text_colour = if selected {
-        theme::TEXT
-    } else {
-        theme::TEXT_SECONDARY
-    };
-    ui.painter().text(
-        rect.left_center() + Vec2::new(13.0, 0.0),
-        Align2::LEFT_CENTER,
-        label,
-        theme::body_font(theme::type_scale::BODY),
-        text_colour,
-    );
-    ui.painter().text(
-        rect.right_center() - Vec2::new(11.0, 0.0),
-        Align2::RIGHT_CENTER,
-        count,
-        theme::mono_font(theme::type_scale::MONO),
-        if selected {
-            theme::ACCENT
-        } else {
-            theme::TEXT_TERTIARY
-        },
-    );
-    response
-}
-
 pub fn nav_compact(
     ui: &mut Ui,
     motion: &mut Motion,
     id: Id,
+    icon: Icon,
     label: &str,
     selected: bool,
 ) -> Response {
@@ -217,14 +152,16 @@ pub fn nav_compact(
     } else {
         Color32::TRANSPARENT
     };
-    ui.painter()
-        .rect_filled(rect, 7, theme::mix(base, theme::SURFACE_SECONDARY, hover));
-    let initial = label.chars().next().unwrap_or('?').to_string();
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        initial,
-        theme::display_font(15.0),
+    ui.painter().rect_filled(
+        rect,
+        theme::size::RADIUS_CONTROL,
+        theme::mix(base, theme::SURFACE_RAISED, hover),
+    );
+    let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(16.0));
+    icons::draw(
+        ui.painter(),
+        icon,
+        icon_rect,
         if selected {
             theme::ACCENT
         } else {
@@ -234,7 +171,7 @@ pub fn nav_compact(
     if response.has_focus() {
         ui.painter().rect_stroke(
             rect,
-            7,
+            theme::size::RADIUS_CONTROL,
             Stroke::new(1.0_f32, theme::ACCENT),
             egui::StrokeKind::Inside,
         );

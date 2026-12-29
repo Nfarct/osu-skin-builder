@@ -1,4 +1,4 @@
-﻿#[cfg(debug_assertions)]
+#[cfg(debug_assertions)]
 mod capture;
 mod preview_panel;
 
@@ -465,9 +465,7 @@ impl SkinBuilderApp {
 
     /// Заставка блокирует ввод рабочего пространства, пока активна.
     fn intro_blocks_input(&self) -> bool {
-        self.intro
-            .as_ref()
-            .is_some_and(Intro::blocks_input)
+        self.intro.as_ref().is_some_and(Intro::blocks_input)
     }
 
     /// Синхронный прогресс проявления workspace (одинаков для всех панелей).
@@ -745,9 +743,9 @@ impl SkinBuilderApp {
                     }
                     let map = self.preview_session.current_map().cloned();
                     let compatible = map.as_ref().and_then(|map| {
-                        tracks
-                            .iter()
-                            .position(|(_, replay)| replay_compatibility(map, replay).is_compatible())
+                        tracks.iter().position(|(_, replay)| {
+                            replay_compatibility(map, replay).is_compatible()
+                        })
                     });
                     self.replay_library_open = true;
                     if let Some(index) = compatible {
@@ -812,12 +810,7 @@ impl SkinBuilderApp {
                 Message::DanserLaunched(result) => match result {
                     Ok(()) => {
                         self.status = "danser запущен с активной картой/реплеем и скином.".into();
-                        self.push_toast(
-                            context,
-                            Severity::Info,
-                            "danser",
-                            "Окно danser запущено",
-                        );
+                        self.push_toast(context, Severity::Info, "danser", "Окно danser запущено");
                     }
                     Err(error) => self.show_error("Ошибка запуска danser", error, context),
                 },
@@ -1063,7 +1056,7 @@ impl SkinBuilderApp {
             .frame(
                 egui::Frame::new()
                     .fill(theme::APP_BG)
-                    .inner_margin(egui::Margin::symmetric(16, 7)),
+                    .inner_margin(egui::Margin::symmetric(12, 4)),
             )
             .show(context, |ui| {
                 if self.intro_blocks_input() {
@@ -1098,7 +1091,7 @@ impl SkinBuilderApp {
                         })
                         .collect();
                     ui.allocate_ui_with_layout(
-                        Vec2::new(tabs_width, 46.0),
+                        Vec2::new(tabs_width, 36.0),
                         Layout::left_to_right(Align::Center),
                         |ui| {
                             egui::ScrollArea::horizontal()
@@ -1118,7 +1111,7 @@ impl SkinBuilderApp {
                             if micro { "" } else { "Настройки" },
                             ButtonStyle::Secondary,
                             true,
-                            Vec2::new(if compact { 36.0 } else { 122.0 }, 34.0),
+                            Vec2::new(if compact { 32.0 } else { 112.0 }, 28.0),
                         )
                         .clicked()
                         {
@@ -1133,7 +1126,7 @@ impl SkinBuilderApp {
                             if micro { "" } else { "Сохранить" },
                             ButtonStyle::Ghost,
                             self.busy.is_none(),
-                            Vec2::new(if micro { 36.0 } else { 106.0 }, 34.0),
+                            Vec2::new(if micro { 32.0 } else { 98.0 }, 28.0),
                         )
                         .on_disabled_hover_text("Дождитесь завершения текущей операции")
                         .clicked()
@@ -1148,7 +1141,7 @@ impl SkinBuilderApp {
                             if micro { "" } else { "Открыть" },
                             ButtonStyle::Ghost,
                             self.busy.is_none(),
-                            Vec2::new(if micro { 36.0 } else { 98.0 }, 34.0),
+                            Vec2::new(if micro { 32.0 } else { 90.0 }, 28.0),
                         )
                         .on_disabled_hover_text("Дождитесь завершения текущей операции")
                         .clicked()
@@ -1163,7 +1156,7 @@ impl SkinBuilderApp {
                             if compact { "" } else { "Папка" },
                             ButtonStyle::Secondary,
                             self.busy.is_none(),
-                            Vec2::new(if compact { 36.0 } else { 88.0 }, 34.0),
+                            Vec2::new(if compact { 32.0 } else { 92.0 }, 28.0),
                         )
                         .on_disabled_hover_text("Импорт уже выполняется")
                         .clicked()
@@ -1192,7 +1185,7 @@ impl SkinBuilderApp {
                                 } else {
                                     150.0
                                 },
-                                34.0,
+                                28.0,
                             ),
                         )
                         .on_disabled_hover_text("Импорт уже выполняется")
@@ -1212,7 +1205,7 @@ impl SkinBuilderApp {
 
     fn brand(&self, ui: &mut egui::Ui, compact: bool) {
         let width = if compact { 52.0 } else { 194.0 };
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 46.0), Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 36.0), Sense::hover());
         let centre = if compact {
             rect.center()
         } else {
@@ -1468,7 +1461,7 @@ impl SkinBuilderApp {
             .frame(
                 egui::Frame::new()
                     .fill(theme::APP_BG)
-                    .inner_margin(egui::Margin::symmetric(18, 10)),
+                    .inner_margin(egui::Margin::symmetric(12, 4)),
             )
             .show(context, |ui| {
                 if self.intro_blocks_input() {
@@ -1480,7 +1473,7 @@ impl SkinBuilderApp {
                 let compact = ui.available_width() < 900.0;
                 ui.horizontal(|ui| {
                     ui.allocate_ui_with_layout(
-                        Vec2::new(if compact { 116.0 } else { 184.0 }, 48.0),
+                        Vec2::new(if compact { 116.0 } else { 184.0 }, 40.0),
                         Layout::top_down(Align::LEFT),
                         |ui| {
                             ui.label(
@@ -1488,7 +1481,7 @@ impl SkinBuilderApp {
                                     .font(theme::body_font(theme::type_scale::BODY)),
                             );
                             if !compact {
-                                ui.add_space(5.0);
+                                ui.add_space(theme::space::XS);
                                 widgets::progress_bar(
                                     ui,
                                     &mut self.motion,
@@ -1499,9 +1492,9 @@ impl SkinBuilderApp {
                             }
                         },
                     );
-                    ui.add_space(12.0);
+                    ui.add_space(theme::space::MD);
                     ui.allocate_ui_with_layout(
-                        Vec2::new(if compact { 144.0 } else { 260.0 }, 50.0),
+                        Vec2::new(if compact { 144.0 } else { 260.0 }, 40.0),
                         Layout::top_down(Align::LEFT),
                         |ui| {
                             if !compact {
@@ -1552,7 +1545,7 @@ impl SkinBuilderApp {
                             },
                             ButtonStyle::Primary,
                             self.busy.is_none(),
-                            Vec2::new(if compact { 44.0 } else { 214.0 }, 42.0),
+                            Vec2::new(if compact { 36.0 } else { 200.0 }, 36.0),
                         )
                         .on_disabled_hover_text("Дождитесь завершения текущей операции")
                         .clicked()
@@ -1585,11 +1578,10 @@ impl SkinBuilderApp {
 
     fn categories_panel(&mut self, context: &egui::Context) {
         let screen_width = context.screen_rect().width();
-        let compact = screen_width < 1080.0;
-        let width = if compact {
-            if screen_width < 720.0 { 56.0 } else { 64.0 }
+        let width = if screen_width < 720.0 {
+            56.0
         } else {
-            theme::size::NAV_WIDTH + ((screen_width - 1280.0) * 0.015).clamp(0.0, 14.0)
+            theme::size::NAV_WIDTH
         };
         egui::SidePanel::left("categories")
             .exact_width(width)
@@ -1598,17 +1590,16 @@ impl SkinBuilderApp {
             .frame(
                 egui::Frame::new()
                     .fill(theme::SURFACE)
-                    .inner_margin(egui::Margin::symmetric(10, 12)),
+                    .inner_margin(egui::Margin::symmetric(
+                        theme::space::SM as i8,
+                        theme::space::SM as i8,
+                    )),
             )
             .show(context, |ui| {
                 if self.intro_blocks_input() {
                     ui.disable();
                 }
                 ui.set_opacity(self.intro_region_progress(1));
-                if !compact {
-                    ui.label(RichText::new("Библиотека элементов").font(theme::display_font(15.0)));
-                    ui.add_space(12.0);
-                }
                 let groups: &[(&str, &[Category])] = &[
                     (
                         "Редактор",
@@ -1640,37 +1631,31 @@ impl SkinBuilderApp {
                 let output = egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        for (group, categories) in groups {
-                            ui.add_space(4.0);
-                            if !compact {
-                                ui.label(
-                                    RichText::new(*group)
-                                        .font(theme::body_font(10.5))
-                                        .color(theme::TEXT_TERTIARY),
+                        for (index, (group, categories)) in groups.iter().enumerate() {
+                            if index > 0 {
+                                ui.add_space(6.0);
+                                let (divider, _) = ui.allocate_exact_size(
+                                    Vec2::new(ui.available_width(), 1.0),
+                                    Sense::hover(),
                                 );
-                                ui.add_space(4.0);
+                                ui.painter().hline(
+                                    divider.x_range(),
+                                    divider.center().y,
+                                    Stroke::new(1.0_f32, theme::DIVIDER_STRONG),
+                                );
+                                ui.add_space(6.0);
                             }
                             for category in *categories {
                                 let selected = registry::selected_count(&self.project, *category);
                                 let total = registry::elements_in(*category).count();
-                                let response = if compact {
-                                    widgets::nav_compact(
-                                        ui,
-                                        &mut self.motion,
-                                        Id::new(("category", category)),
-                                        category.label(),
-                                        self.category == *category,
-                                    )
-                                } else {
-                                    widgets::nav_row(
-                                        ui,
-                                        &mut self.motion,
-                                        Id::new(("category", category)),
-                                        category.label(),
-                                        &format!("{selected}/{total}"),
-                                        self.category == *category,
-                                    )
-                                };
+                                let response = widgets::nav_compact(
+                                    ui,
+                                    &mut self.motion,
+                                    Id::new(("category", category)),
+                                    icons::for_category(*category),
+                                    &format!("{} · {selected}/{total}\n{group}", category.label()),
+                                    self.category == *category,
+                                );
                                 if response.clicked() && self.category != *category {
                                     self.previous_category = Some(self.category);
                                     self.category = *category;
@@ -1681,7 +1666,6 @@ impl SkinBuilderApp {
                                 }
                                 ui.add_space(2.0);
                             }
-                            ui.add_space(8.0);
                         }
                     });
                 let scroll_offset = output.state.offset.y;
@@ -1723,7 +1707,10 @@ impl SkinBuilderApp {
             .frame(
                 egui::Frame::new()
                     .fill(theme::APP_BG)
-                    .inner_margin(egui::Margin::symmetric(10, 8)),
+                    .inner_margin(egui::Margin::symmetric(
+                        theme::space::SM as i8,
+                        theme::space::SM as i8,
+                    )),
             )
             .show(context, |ui| {
                 ui.painter().rect_filled(ui.max_rect(), 0.0, theme::APP_BG);
@@ -1734,10 +1721,7 @@ impl SkinBuilderApp {
                 let selected = registry::selected_count(&self.project, self.category);
                 let total = registry::elements_in(self.category).count();
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(self.category.label())
-                            .font(theme::display_font(17.0)),
-                    );
+                    ui.label(RichText::new(self.category.label()).font(theme::display_font(17.0)));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
                             RichText::new(format!("{selected}/{total}"))
@@ -1750,15 +1734,15 @@ impl SkinBuilderApp {
                         );
                     });
                 });
-                ui.add_space(6.0);
+                ui.add_space(theme::space::XS);
                 if self.project.sources.is_empty() {
                     self.empty_sources(ui, context);
                     return;
                 }
                 self.source_summary(ui, context);
-                ui.add_space(6.0);
+                ui.add_space(theme::space::XS);
                 self.search_and_filter(ui, context);
-                ui.add_space(12.0);
+                ui.add_space(theme::space::MD);
                 let transition = self.motion.progress(
                     context,
                     Id::new(("scene", "category")),
@@ -1927,8 +1911,7 @@ impl SkinBuilderApp {
                     {
                         self.apply_bulk(context, BulkAction::TakeAll(source));
                     }
-                    let category_selected =
-                        registry::selected_count(&self.project, self.category);
+                    let category_selected = registry::selected_count(&self.project, self.category);
                     if widgets::button(
                         ui,
                         &mut self.motion,
@@ -3245,11 +3228,11 @@ impl SkinBuilderApp {
                     self.settings_open = false;
                 }
             });
-        let width = 360.0_f32.min(screen.width() - 32.0);
-        let height = screen.height() - theme::size::HEADER;
+        let width = 320.0_f32.min(screen.width() - 24.0);
+        let height = screen.height();
         let position = egui::pos2(
             screen.right() - width + (1.0 - openness) * 16.0,
-            screen.top() + theme::size::HEADER,
+            screen.top(),
         );
         let mut changed = false;
         let mut replay_intro = false;
@@ -3261,13 +3244,13 @@ impl SkinBuilderApp {
                 egui::Frame::new()
                     .fill(theme::SURFACE)
                     .stroke(Stroke::new(1.0_f32, theme::DIVIDER_STRONG))
-                    .inner_margin(egui::Margin::symmetric(16, 0))
+                    .inner_margin(egui::Margin::symmetric(theme::space::MD as i8, 0))
                     .show(ui, |ui| {
-                        ui.set_width(width - 32.0);
+                        ui.set_width(width - 24.0);
                         ui.set_height(height);
                         ui.horizontal(|ui| {
                             ui.allocate_ui_with_layout(
-                                Vec2::new(width - 32.0, 48.0),
+                                Vec2::new(width - 24.0, 44.0),
                                 Layout::left_to_right(Align::Center),
                                 |ui| {
                                     ui.label(
@@ -3282,7 +3265,7 @@ impl SkinBuilderApp {
                                             "",
                                             ButtonStyle::Ghost,
                                             true,
-                                            Vec2::new(32.0, 32.0),
+                                            Vec2::new(28.0, 28.0),
                                         )
                                         .clicked()
                                         {
@@ -3295,10 +3278,10 @@ impl SkinBuilderApp {
                         widgets::separator(ui);
                         egui::ScrollArea::vertical()
                             .id_salt("application_settings_scroll")
-                            .max_height(height - 110.0)
+                            .max_height(height - 96.0)
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
-                                ui.add_space(12.0);
+                                ui.add_space(theme::space::MD);
                                 settings_heading(ui, "Оформление");
                                 ui.label(
                                     RichText::new("Масштаб интерфейса")
@@ -3316,9 +3299,9 @@ impl SkinBuilderApp {
                                     self.ui_scale.request(self.settings.interface_scale);
                                     changed = true;
                                 }
-                                ui.add_space(6.0);
+                                ui.add_space(theme::space::XS);
                                 ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    ui.spacing_mut().item_spacing.x = theme::space::XS;
                                     let width = ((ui.available_width() - 20.0) / 6.0).max(36.0);
                                     for preset in scale::PRESETS {
                                         let selected =
@@ -3370,7 +3353,7 @@ impl SkinBuilderApp {
                                     "Повторить заставку",
                                     ButtonStyle::Secondary,
                                     true,
-                                    Vec2::new(ui.available_width(), 34.0),
+                                    Vec2::new(ui.available_width(), 28.0),
                                 )
                                 .clicked()
                                 {
@@ -3395,7 +3378,7 @@ impl SkinBuilderApp {
                                     self.ui_scale.set_immediate(1.0);
                                     changed = true;
                                 }
-                                ui.add_space(16.0);
+                                ui.add_space(theme::space::MD);
                                 settings_heading(ui, "Предпросмотр");
                                 ui.label(
                                     RichText::new("Фон по умолчанию").color(theme::TEXT_SECONDARY),
@@ -3449,7 +3432,7 @@ impl SkinBuilderApp {
                                         "Выбрать изображение",
                                         ButtonStyle::Secondary,
                                         true,
-                                        Vec2::new(ui.available_width(), 34.0),
+                                        Vec2::new(ui.available_width(), 28.0),
                                     )
                                     .clicked()
                                     && let Some(path) = choose_background_path()
@@ -3520,7 +3503,7 @@ impl SkinBuilderApp {
                                     danser_label,
                                     ButtonStyle::Secondary,
                                     true,
-                                    Vec2::new(ui.available_width(), 34.0),
+                                    Vec2::new(ui.available_width(), 28.0),
                                 )
                                 .clicked()
                                     && let Some(path) = rfd::FileDialog::new()
@@ -3557,7 +3540,7 @@ impl SkinBuilderApp {
                                     ),
                                     ButtonStyle::Secondary,
                                     true,
-                                    Vec2::new(ui.available_width(), 34.0),
+                                    Vec2::new(ui.available_width(), 28.0),
                                 )
                                 .clicked()
                                 {
@@ -3565,7 +3548,7 @@ impl SkinBuilderApp {
                                         if half { 1.0 } else { 0.5 };
                                     changed = true;
                                 }
-                                ui.add_space(16.0);
+                                ui.add_space(theme::space::MD);
                                 settings_heading(ui, "Производительность");
                                 changed |= setting_toggle(
                                     ui,
@@ -3605,11 +3588,11 @@ impl SkinBuilderApp {
                                         }
                                     });
                                 });
-                                ui.add_space(20.0);
+                                ui.add_space(theme::space::MD);
                             });
                         widgets::separator(ui);
                         ui.allocate_ui_with_layout(
-                            Vec2::new(width - 32.0, 54.0),
+                            Vec2::new(width - 24.0, 44.0),
                             Layout::right_to_left(Align::Center),
                             |ui| {
                                 if widgets::button(
@@ -3620,7 +3603,7 @@ impl SkinBuilderApp {
                                     "Готово",
                                     ButtonStyle::Secondary,
                                     true,
-                                    Vec2::new(96.0, 34.0),
+                                    Vec2::new(88.0, 28.0),
                                 )
                                 .clicked()
                                 {

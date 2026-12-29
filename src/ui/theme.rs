@@ -23,20 +23,22 @@ pub const PREVIEW_DARK: Color32 = Color32::from_rgb(11, 11, 14);
 pub const PREVIEW_MEDIUM: Color32 = Color32::from_rgb(64, 65, 72);
 
 pub mod space {
+    pub const XS: f32 = 4.0;
     pub const SM: f32 = 8.0;
+    pub const MD: f32 = 12.0;
 }
 
 pub mod size {
-    pub const HEADER: f32 = 52.0;
-    pub const FOOTER: f32 = 52.0;
-    pub const NAV_WIDTH: f32 = 180.0;
+    pub const HEADER: f32 = 44.0;
+    pub const FOOTER: f32 = 48.0;
+    pub const NAV_WIDTH: f32 = 64.0;
     pub const LIST_WIDTH: f32 = 300.0;
-    pub const NAV_ROW: f32 = 36.0;
-    pub const CONTROL: f32 = 32.0;
+    pub const NAV_ROW: f32 = 32.0;
+    pub const CONTROL: f32 = 28.0;
     pub const CARD: f32 = 68.0;
     pub const THUMBNAIL: f32 = 40.0;
     pub const RADIUS_CARD: u8 = 8;
-    pub const RADIUS_CONTROL: u8 = 6;
+    pub const RADIUS_CONTROL: u8 = 5;
 }
 
 pub mod type_scale {
@@ -111,19 +113,20 @@ pub fn apply(context: &egui::Context) {
     style.visuals.widgets.hovered.bg_fill = SURFACE_RAISED;
     style.visuals.widgets.hovered.weak_bg_fill = SURFACE_RAISED;
     style.visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, TEXT);
-    style.visuals.widgets.active.bg_fill = ACCENT_SURFACE_HOVER;
-    style.visuals.widgets.active.weak_bg_fill = ACCENT_SURFACE_HOVER;
-    style.visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, TEXT);
-    style.visuals.widgets.open.bg_fill = SURFACE_RAISED;
-    style.visuals.widgets.open.weak_bg_fill = SURFACE_RAISED;
+    style.visuals.widgets.active.bg_fill = ACCENT_SURFACE;
+    style.visuals.widgets.active.weak_bg_fill = ACCENT_SURFACE;
+    style.visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, ACCENT);
+    style.visuals.widgets.open.bg_fill = ACCENT_SURFACE_HOVER;
+    style.visuals.widgets.open.weak_bg_fill = ACCENT_SURFACE_HOVER;
     style.visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, TEXT);
 
-    style.spacing.item_spacing = Vec2::new(space::SM, space::SM);
-    style.spacing.button_padding = Vec2::new(10.0, 6.0);
+    style.spacing.item_spacing = Vec2::new(space::SM, space::XS);
+    style.spacing.button_padding = Vec2::new(space::SM, space::XS);
     style.spacing.interact_size = Vec2::new(42.0, size::CONTROL);
-    style.spacing.scroll.bar_width = 7.0;
+    style.spacing.scroll.bar_width = 6.0;
     style.spacing.scroll.handle_min_length = 28.0;
-    style.spacing.menu_margin = egui::Margin::same(6);
+    style.spacing.menu_margin = egui::Margin::same(space::SM as i8);
+    style.spacing.window_margin = egui::Margin::same(space::MD as i8);
     style
         .text_styles
         .insert(TextStyle::Small, body_font(type_scale::SMALL));

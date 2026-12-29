@@ -16,11 +16,7 @@ use osu_skin_builder::core::{
 
 use super::{BulkAction, SkinBuilderApp};
 use crate::ui::{
-    font_install_count,
-    intro::Intro,
-    motion::timing,
-    settings::UiSettings,
-    texture::TextureMetrics,
+    font_install_count, intro::Intro, motion::timing, settings::UiSettings, texture::TextureMetrics,
 };
 use osu_skin_builder::core::preview_engine::{
     BeatmapDocument, BeatmapSetDocument, PreviewMode, ReplayFrame, ReplayMetadata, ReplayTrack,
@@ -241,8 +237,7 @@ impl Capture {
                 }
                 Scenario::IntroError => {
                     app.init_ready = false;
-                    app.init_error =
-                        Some("Не удалось прочитать настройки: тестовый сбой".into());
+                    app.init_error = Some("Не удалось прочитать настройки: тестовый сбой".into());
                     app.intro = Some(Intro::new(false));
                     self.notes.push(
                         "Ошибка инициализации: после заставки должен остаться экран ошибки с «Повторить».".into(),
@@ -672,7 +667,10 @@ impl Capture {
                                 replay.metadata.beatmap_md5,
                                 replay.frames.last().map(|frame| frame.time).unwrap_or(0.0),
                             );
-                            match app.preview_session.set_replay_with_path(replay, path.clone()) {
+                            match app
+                                .preview_session
+                                .set_replay_with_path(replay, path.clone())
+                            {
                                 Ok(()) => {
                                     self.real_replay_bound = true;
                                     self.notes
@@ -1426,21 +1424,11 @@ fn assert_responsive_layout(context: &egui::Context, screen: egui::Rect) {
     let category = context
         .read_response(Id::new(("category", Category::Gameplay)))
         .expect("кнопка категории Gameplay не создана");
-    if screen.width() < 1080.0 {
-        assert!(
-            category.rect.max.x <= 82.0,
-            "на узком экране {:.0}px категория должна быть компактной кнопкой, а не строкой: {:?}",
-            screen.width(),
-            category.rect
-        );
-    } else {
-        assert!(
-            category.rect.width() >= 120.0 && category.rect.center().x >= 70.0,
-            "на широком экране {:.0}px категория должна быть полной строкой: {:?}",
-            screen.width(),
-            category.rect
-        );
-    }
+    assert!(
+        category.rect.max.x <= 82.0 && category.rect.width() <= 64.0,
+        "категория должна быть узкой иконкой в левой колонке: {:?}",
+        category.rect
+    );
     for id in [
         Id::new(("category", Category::Gameplay)),
         Id::new(("category", Category::Spinner)),

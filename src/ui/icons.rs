@@ -1,4 +1,5 @@
 use eframe::egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, Vec2};
+use osu_skin_builder::core::model::Category;
 
 #[derive(Debug, Clone, Copy)]
 pub enum Icon {
@@ -24,6 +25,36 @@ pub enum Icon {
     Warning,
     Error,
     Success,
+    HitCircle,
+    Spinner,
+    Cursor,
+    Menu,
+    SongSelect,
+    Results,
+    Mods,
+    Numbers,
+    Taiko,
+    Catch,
+    Mania,
+}
+
+pub fn for_category(category: Category) -> Icon {
+    match category {
+        Category::Gameplay => Icon::HitCircle,
+        Category::Spinner => Icon::Spinner,
+        Category::Cursor => Icon::Cursor,
+        Category::Hitsounds => Icon::Audio,
+        Category::Menu => Icon::Menu,
+        Category::SongSelect => Icon::SongSelect,
+        Category::Results => Icon::Results,
+        Category::PauseFail => Icon::Pause,
+        Category::Mods => Icon::Mods,
+        Category::Numbers => Icon::Numbers,
+        Category::Taiko => Icon::Taiko,
+        Category::Catch => Icon::Catch,
+        Category::Mania => Icon::Mania,
+        Category::SkinIni => Icon::File,
+    }
 }
 
 pub fn draw(painter: &Painter, icon: Icon, rect: Rect, colour: Color32) {
@@ -204,6 +235,90 @@ pub fn draw(painter: &Painter, icon: Icon, rect: Rect, colour: Color32) {
             ]);
             line(vec![pos(rect, 0.50, 0.34), pos(rect, 0.50, 0.59)]);
             painter.circle_filled(pos(rect, 0.50, 0.72), stroke.width * 0.75, colour);
+        }
+        Icon::HitCircle => {
+            painter.circle_stroke(rect.center(), rect.width() * 0.36, stroke);
+            painter.circle_stroke(rect.center(), rect.width() * 0.16, stroke);
+        }
+        Icon::Spinner => {
+            painter.circle_stroke(rect.center(), rect.width() * 0.38, stroke);
+            let points: Vec<Pos2> = (0..=18)
+                .map(|index| {
+                    let angle = index as f32 / 18.0 * 1.35 * std::f32::consts::PI;
+                    rect.center() + Vec2::angled(angle) * rect.width() * 0.20
+                })
+                .collect();
+            line(points);
+        }
+        Icon::Cursor => {
+            line(vec![
+                pos(rect, 0.28, 0.16),
+                pos(rect, 0.28, 0.82),
+                pos(rect, 0.46, 0.64),
+                pos(rect, 0.62, 0.86),
+                pos(rect, 0.74, 0.78),
+                pos(rect, 0.56, 0.56),
+                pos(rect, 0.78, 0.56),
+                pos(rect, 0.28, 0.16),
+            ]);
+        }
+        Icon::Menu => {
+            for y in [0.28, 0.50, 0.72] {
+                line(vec![pos(rect, 0.20, y), pos(rect, 0.80, y)]);
+            }
+        }
+        Icon::SongSelect => {
+            outline(
+                Rect::from_min_max(pos(rect, 0.16, 0.18), pos(rect, 0.84, 0.82)),
+                3,
+            );
+            line(vec![pos(rect, 0.30, 0.38), pos(rect, 0.70, 0.38)]);
+            line(vec![pos(rect, 0.30, 0.54), pos(rect, 0.70, 0.54)]);
+            line(vec![pos(rect, 0.30, 0.70), pos(rect, 0.58, 0.70)]);
+        }
+        Icon::Results => {
+            line(vec![
+                pos(rect, 0.50, 0.14),
+                pos(rect, 0.61, 0.40),
+                pos(rect, 0.88, 0.40),
+                pos(rect, 0.66, 0.56),
+                pos(rect, 0.76, 0.84),
+                pos(rect, 0.50, 0.66),
+                pos(rect, 0.24, 0.84),
+                pos(rect, 0.34, 0.56),
+                pos(rect, 0.12, 0.40),
+                pos(rect, 0.39, 0.40),
+                pos(rect, 0.50, 0.14),
+            ]);
+        }
+        Icon::Mods => {
+            line(vec![
+                pos(rect, 0.50, 0.12),
+                pos(rect, 0.86, 0.50),
+                pos(rect, 0.50, 0.88),
+                pos(rect, 0.14, 0.50),
+                pos(rect, 0.50, 0.12),
+            ]);
+        }
+        Icon::Numbers => {
+            line(vec![pos(rect, 0.34, 0.22), pos(rect, 0.34, 0.78)]);
+            line(vec![pos(rect, 0.22, 0.34), pos(rect, 0.34, 0.22)]);
+            line(vec![pos(rect, 0.52, 0.30), pos(rect, 0.78, 0.30)]);
+            line(vec![pos(rect, 0.78, 0.30), pos(rect, 0.52, 0.70)]);
+            line(vec![pos(rect, 0.52, 0.70), pos(rect, 0.78, 0.70)]);
+        }
+        Icon::Taiko => {
+            painter.circle_stroke(rect.center(), rect.width() * 0.36, stroke);
+            painter.circle_filled(rect.center(), rect.width() * 0.12, colour);
+        }
+        Icon::Catch => {
+            painter.circle_stroke(pos(rect, 0.50, 0.56), rect.width() * 0.26, stroke);
+            line(vec![pos(rect, 0.50, 0.18), pos(rect, 0.62, 0.34)]);
+        }
+        Icon::Mania => {
+            for x in [0.24, 0.42, 0.60, 0.78] {
+                line(vec![pos(rect, x, 0.18), pos(rect, x, 0.82)]);
+            }
         }
     }
 }

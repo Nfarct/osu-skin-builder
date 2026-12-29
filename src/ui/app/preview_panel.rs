@@ -27,7 +27,6 @@ impl SkinBuilderApp {
                 }
                 ui.set_opacity(entrance);
                 self.preview_toolbar(ui, context);
-                self.preview_source_bar(ui, context);
                 let real_mode = self.preview_session.state.mode
                     != osu_skin_builder::core::preview_engine::PreviewMode::Layout;
                 if self.preview_tab == PreviewTab::Gameplay && real_mode {
@@ -156,7 +155,10 @@ impl SkinBuilderApp {
         egui::Frame::new()
             .fill(theme::SURFACE_SECONDARY)
             .stroke(Stroke::new(1.0_f32, theme::DIVIDER))
-            .inner_margin(egui::Margin::symmetric(8, 2))
+            .inner_margin(egui::Margin::symmetric(
+                theme::space::SM as i8,
+                theme::space::XS as i8,
+            ))
             .show(ui, |ui| {
                 let compact = ui.available_width() < 650.0;
                 let real_mode = self.preview_session.state.mode
@@ -172,13 +174,14 @@ impl SkinBuilderApp {
                         .position(|tab| *tab == self.preview_tab)
                         .unwrap_or(0);
                     let controls_width = if self.preview_tab == PreviewTab::Gameplay {
-                        if compact { 224.0 } else { 268.0 }
+                        if compact { 196.0 } else { 240.0 }
                     } else {
-                        34.0
+                        32.0
                     };
-                    let tabs_width = (ui.available_width() - controls_width - 8.0).max(72.0);
+                    let tabs_width =
+                        (ui.available_width() - controls_width - theme::space::SM).max(72.0);
                     ui.allocate_ui_with_layout(
-                        Vec2::new(tabs_width, 32.0),
+                        Vec2::new(tabs_width, 28.0),
                         Layout::left_to_right(Align::Center),
                         |ui| {
                             egui::ScrollArea::horizontal()
@@ -224,7 +227,7 @@ impl SkinBuilderApp {
                                 ButtonStyle::Ghost
                             },
                             true,
-                            Vec2::new(30.0, 30.0),
+                            Vec2::new(28.0, 28.0),
                         )
                         .on_hover_text("Параметры сцены (фон, CS, Dim, эталон, skin.ini)")
                         .clicked()
@@ -240,7 +243,7 @@ impl SkinBuilderApp {
                                 "",
                                 ButtonStyle::Ghost,
                                 true,
-                                Vec2::new(30.0, 30.0),
+                                Vec2::new(28.0, 28.0),
                             )
                             .on_hover_text("Вписать сцену")
                             .clicked()
@@ -255,7 +258,7 @@ impl SkinBuilderApp {
                                 "",
                                 ButtonStyle::Ghost,
                                 true,
-                                Vec2::new(30.0, 30.0),
+                                Vec2::new(28.0, 28.0),
                             )
                             .on_hover_text("Увеличить")
                             .clicked()
@@ -271,7 +274,7 @@ impl SkinBuilderApp {
                                 "−",
                                 ButtonStyle::Ghost,
                                 true,
-                                Vec2::new(30.0, 30.0),
+                                Vec2::new(28.0, 28.0),
                             )
                             .on_hover_text("Уменьшить")
                             .clicked()
@@ -297,7 +300,7 @@ impl SkinBuilderApp {
                                 "",
                                 ButtonStyle::Ghost,
                                 true,
-                                Vec2::new(30.0, 30.0),
+                                Vec2::new(28.0, 28.0),
                             )
                             .on_hover_text("Воспроизвести с начала")
                             .clicked()
@@ -317,7 +320,7 @@ impl SkinBuilderApp {
                                 "",
                                 ButtonStyle::AccentSurface,
                                 true,
-                                Vec2::new(32.0, 32.0),
+                                Vec2::new(28.0, 28.0),
                             )
                             .on_hover_text(if playing {
                                 "Пауза"
@@ -335,21 +338,18 @@ impl SkinBuilderApp {
                         }
                     });
                 });
+                ui.add_space(theme::space::XS);
+                self.preview_source_bar(ui);
             });
     }
 
-    fn preview_source_bar(&mut self, ui: &mut egui::Ui, _context: &egui::Context) {
+    fn preview_source_bar(&mut self, ui: &mut egui::Ui) {
         use osu_skin_builder::core::preview_engine::PreviewMode;
 
-        egui::Frame::new()
-            .fill(theme::SURFACE_SECONDARY)
-            .stroke(Stroke::new(1.0_f32, theme::DIVIDER))
-            .inner_margin(egui::Margin::symmetric(8, 2))
+        egui::ScrollArea::horizontal()
+            .id_salt("preview_source_bar")
+            .auto_shrink([false, true])
             .show(ui, |ui| {
-                egui::ScrollArea::horizontal()
-                    .id_salt("preview_source_bar")
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             for (mode, label) in [
                                 (PreviewMode::Layout, "Макет"),
@@ -380,7 +380,7 @@ impl SkinBuilderApp {
                                         ButtonStyle::Ghost
                                     },
                                     true,
-                                    Vec2::new(72.0, 28.0),
+                                    Vec2::new(72.0, 26.0),
                                 )
                                 .on_hover_text(hint)
                                 .clicked()
@@ -407,7 +407,7 @@ impl SkinBuilderApp {
                                 "Карта",
                                 ButtonStyle::Secondary,
                                 self.busy.is_none(),
-                                Vec2::new(92.0, 28.0),
+                                Vec2::new(84.0, 26.0),
                             )
                             .on_hover_text("Открыть .osu или .osz")
                             .clicked()
@@ -461,7 +461,7 @@ impl SkinBuilderApp {
                                 "Реплей",
                                 ButtonStyle::Secondary,
                                 self.busy.is_none() && self.preview_session.current_map().is_some(),
-                                Vec2::new(96.0, 28.0),
+                                Vec2::new(96.0, 26.0),
                             )
                             .on_hover_text("Открыть .osr")
                             .clicked()
@@ -476,7 +476,7 @@ impl SkinBuilderApp {
                                 "",
                                 ButtonStyle::Ghost,
                                 self.busy.is_none(),
-                                Vec2::new(30.0, 28.0),
+                                Vec2::new(26.0, 26.0),
                             )
                             .on_hover_text("Выбрать папку библиотеки реплеев")
                             .clicked()
@@ -558,7 +558,7 @@ impl SkinBuilderApp {
                                     &format!("Библиотека · {count}"),
                                     ButtonStyle::Ghost,
                                     true,
-                                    Vec2::new(132.0, 28.0),
+                                    Vec2::new(124.0, 26.0),
                                 )
                                 .on_hover_text(format!(
                                     "Всего записей: {count}, других карт: {others_count}"
@@ -578,14 +578,16 @@ impl SkinBuilderApp {
                                 );
                             }
                         });
-                    });
             });
     }
 
     fn preview_seek_bar(&mut self, ui: &mut egui::Ui, context: &egui::Context) {
         egui::Frame::new()
             .fill(theme::SURFACE)
-            .inner_margin(egui::Margin::symmetric(10, 2))
+            .inner_margin(egui::Margin::symmetric(
+                theme::space::SM as i8,
+                theme::space::XS as i8,
+            ))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let duration = self.preview_session.duration();

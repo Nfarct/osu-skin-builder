@@ -27,14 +27,14 @@ pub mod space {
 }
 
 pub mod size {
-    pub const HEADER: f32 = 60.0;
-    pub const FOOTER: f32 = 60.0;
-    pub const NAV_WIDTH: f32 = 208.0;
-    pub const LIST_WIDTH: f32 = 320.0;
-    pub const NAV_ROW: f32 = 40.0;
-    pub const CONTROL: f32 = 34.0;
-    pub const CARD: f32 = 82.0;
-    pub const THUMBNAIL: f32 = 44.0;
+    pub const HEADER: f32 = 52.0;
+    pub const FOOTER: f32 = 52.0;
+    pub const NAV_WIDTH: f32 = 180.0;
+    pub const LIST_WIDTH: f32 = 300.0;
+    pub const NAV_ROW: f32 = 36.0;
+    pub const CONTROL: f32 = 32.0;
+    pub const CARD: f32 = 68.0;
+    pub const THUMBNAIL: f32 = 40.0;
     pub const RADIUS_CARD: u8 = 8;
     pub const RADIUS_CONTROL: u8 = 6;
 }

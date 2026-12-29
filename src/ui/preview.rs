@@ -404,7 +404,10 @@ impl Renderer<'_> {
         let Some(map) = self.session.and_then(PreviewSession::current_map) else {
             return;
         };
-        let radius = circle_radius(map.difficulty.circle_size);
+        let radius = circle_radius(scene.circle_size);
+        let map_point = |x: f32, y: f32| -> [f32; 2] {
+            [x, if scene.hard_rock { 384.0 - y } else { y }]
+        };
         let colours = if map.combo_colours.is_empty() {
             self.combo_colours()
         } else {
@@ -439,7 +442,7 @@ impl Renderer<'_> {
                 .path
                 .samples()
                 .iter()
-                .map(|point| self.playfield([point[0] + offset[0], point[1] + offset[1]]))
+                .map(|point| self.playfield(map_point(point[0] + offset[0], point[1] + offset[1])))
                 .collect();
             if points.len() < 2 {
                 continue;
@@ -452,10 +455,10 @@ impl Renderer<'_> {
             let track = slider_track_rgb.map_or_else(
                 || {
                     Color32::from_rgba_unmultiplied(
-                        (f32::from(combo.r()) * 0.25) as u8,
-                        (f32::from(combo.g()) * 0.25) as u8,
-                        (f32::from(combo.b()) * 0.25) as u8,
-                        (evaluated.alpha * 225.0) as u8,
+                        (f32::from(combo.r()) * 0.22) as u8,
+                        (f32::from(combo.g()) * 0.22) as u8,
+                        (f32::from(combo.b()) * 0.22) as u8,
+                        (evaluated.alpha * 155.0) as u8,
                     )
                 },
                 |c| {
@@ -463,20 +466,43 @@ impl Renderer<'_> {
                         c[0],
                         c[1],
                         c[2],
-                        (evaluated.alpha * 225.0) as u8,
+                        (evaluated.alpha * 155.0) as u8,
                     )
                 },
             );
-            let shadow_color = Color32::from_black_alpha((evaluated.alpha * 165.0) as u8);
-            let center_track = Color32::from_rgba_unmultiplied(
-                track.r().saturating_add(36),
-                track.g().saturating_add(36),
-                track.b().saturating_add(36),
-                (evaluated.alpha * 195.0) as u8,
+            let gl_border = slider_border_rgb.map_or(Color32::WHITE, rgb);
+            let gl_track = slider_track_rgb.map_or_else(
+                || {
+                    Color32::from_rgb(
+                        (f32::from(combo.r()) * 0.22) as u8,
+                        (f32::from(combo.g()) * 0.22) as u8,
+                        (f32::from(combo.b()) * 0.22) as u8,
+                    )
+                },
+                rgb,
             );
-            paint_slider_ribbon(&self.painter, &points, self.length(radius * 0.99), shadow_color, shadow_color);
-            paint_slider_ribbon(&self.painter, &points, self.length(radius * 0.94), border, border);
-            paint_slider_ribbon(&self.painter, &points, self.length(radius * 0.81), track, center_track);
+            if !super::slider_gl::paint_slider_gl(
+                &self.painter,
+                super::slider_gl::SliderDrawSpec {
+                    clip_rect: self.rect,
+                    points: points.clone(),
+                    radius_px: self.length(radius * 0.95),
+                    border: gl_border,
+                    track: gl_track,
+                    alpha: evaluated.alpha,
+                },
+            ) {
+                let shadow_color = Color32::from_black_alpha((evaluated.alpha * 110.0) as u8);
+                let center_track = Color32::from_rgba_unmultiplied(
+                    track.r().saturating_add(24),
+                    track.g().saturating_add(24),
+                    track.b().saturating_add(24),
+                    (evaluated.alpha * 125.0) as u8,
+                );
+                paint_slider_ribbon(&self.painter, &points, self.length(radius * 0.95), shadow_color, shadow_color);
+                paint_slider_ribbon(&self.painter, &points, self.length(radius * 0.90), border, border);
+                paint_slider_ribbon(&self.painter, &points, self.length(radius * 0.81), track, center_track);
+            }
             if slider.beat_length > 0.0 && map.difficulty.slider_tick_rate > 0.0 {
                 let tick_ms = slider.beat_length / f64::from(map.difficulty.slider_tick_rate);
                 if tick_ms > 10.0 && slider.span_duration > tick_ms + 10.0 {
@@ -485,7 +511,7 @@ impl Renderer<'_> {
                         let p = slider
                             .path
                             .position_at_progress(elapsed_tick / slider.span_duration);
-                        let pos = self.playfield([p[0] + offset[0], p[1] + offset[1]]);
+                        let pos = self.playfield(map_point(p[0] + offset[0], p[1] + offset[1]));
                         if !self.draw_asset(
                             "sliderscorepoint",
                             pos,
@@ -503,13 +529,23 @@ impl Renderer<'_> {
                     }
                 }
             }
-            if slider.slides > 1 {
+            if slider.slides > 1 && slider.span_duration > 0.0 {
                 let samples = slider.path.samples();
-                if samples.len() >= 2 {
+                let current_span = if scene.map_time <= evaluated.object.start_time {
+                    0
+                } else {
+                    ((scene.map_time - evaluated.object.start_time) / slider.span_duration).floor()
+                        as u16
+                };
+                let max_turn_span = slider.slides.saturating_sub(2);
+                let has_end_turn = (0..=max_turn_span).any(|s| s % 2 == 0 && s >= current_span);
+                let has_start_turn = scene.map_time >= evaluated.object.start_time
+                    && (0..=max_turn_span).any(|s| s % 2 == 1 && s >= current_span);
+                if samples.len() >= 2 && has_end_turn {
                     let end = samples[samples.len() - 1];
                     let prev = samples[samples.len() - 2];
                     let angle = (end[1] - prev[1]).atan2(end[0] - prev[0]);
-                    let centre = self.playfield([end[0] + offset[0], end[1] + offset[1]]);
+                    let centre = self.playfield(map_point(end[0] + offset[0], end[1] + offset[1]));
                     if !self.draw_asset(
                         "reversearrow",
                         centre,
@@ -531,20 +567,20 @@ impl Renderer<'_> {
                             Stroke::NONE,
                         ));
                     }
-                    if slider.slides > 2 && scene.map_time >= evaluated.object.start_time {
-                        let start = samples[0];
-                        let next = samples[1];
-                        let start_angle = (start[1] - next[1]).atan2(start[0] - next[0]);
-                        let start_centre =
-                            self.playfield([start[0] + offset[0], start[1] + offset[1]]);
-                        let _ = self.draw_asset(
-                            "reversearrow",
-                            start_centre,
-                            radius * 1.8,
-                            Color32::from_white_alpha((evaluated.alpha * 255.0) as u8),
-                            start_angle,
-                        );
-                    }
+                }
+                if samples.len() >= 2 && has_start_turn {
+                    let start = samples[0];
+                    let next = samples[1];
+                    let start_angle = (start[1] - next[1]).atan2(start[0] - next[0]);
+                    let start_centre =
+                        self.playfield(map_point(start[0] + offset[0], start[1] + offset[1]));
+                    let _ = self.draw_asset(
+                        "reversearrow",
+                        start_centre,
+                        radius * 1.8,
+                        Color32::from_white_alpha((evaluated.alpha * 255.0) as u8),
+                        start_angle,
+                    );
                 }
             }
             if self.project.preview.show_approach {
@@ -552,10 +588,10 @@ impl Renderer<'_> {
                     let approach_tint =
                         with_alpha(colour(evaluated.object.combo_colour), evaluated.approach_alpha);
                     self.map_approach(
-                        self.playfield([
+                        self.playfield(map_point(
                             evaluated.object.position[0] + offset[0],
                             evaluated.object.position[1] + offset[1],
-                        ]),
+                        )),
                         radius * 2.0 * scale,
                         approach_tint,
                     );
@@ -563,71 +599,126 @@ impl Renderer<'_> {
             }
         }
 
+        for pair in scene.objects.windows(2) {
+            let a = &pair[0];
+            let b = &pair[1];
+            if b.object.new_combo
+                || matches!(a.object.kind, HitObjectKind::Spinner)
+                || matches!(b.object.kind, HitObjectKind::Spinner)
+            {
+                continue;
+            }
+            let a_end = match &a.object.kind {
+                HitObjectKind::Slider(s) => {
+                    let end = s.path.position_at_progress(if s.slides % 2 == 1 { 1.0 } else { 0.0 });
+                    [end[0] + a.stack_offset[0], end[1] + a.stack_offset[1]]
+                }
+                _ => [
+                    a.object.position[0] + a.stack_offset[0],
+                    a.object.position[1] + a.stack_offset[1],
+                ],
+            };
+            let b_start = [
+                b.object.position[0] + b.stack_offset[0],
+                b.object.position[1] + b.stack_offset[1],
+            ];
+            let pa = self.playfield(map_point(a_end[0], a_end[1]));
+            let pb = self.playfield(map_point(b_start[0], b_start[1]));
+            let dist = (pb - pa).length();
+            if dist > self.length(radius * 2.2) {
+                let fp_alpha = a.alpha.min(b.alpha) * 0.55;
+                let dir = (pb - pa) / dist;
+                let inset = self.length(radius * 0.9);
+                let start_p = pa + dir * inset;
+                let end_p = pb - dir * inset;
+                self.painter.line_segment(
+                    [start_p, end_p],
+                    Stroke::new(
+                        self.length(2.2).max(1.0),
+                        Color32::from_white_alpha((fp_alpha * 190.0) as u8),
+                    ),
+                );
+            }
+        }
+
         for evaluated in scene.objects.iter().rev() {
-            let tint = with_alpha(colour(evaluated.object.combo_colour), evaluated.alpha);
+            let head_after = if matches!(evaluated.object.kind, HitObjectKind::Slider(_)) {
+                ((scene.map_time - evaluated.object.start_time) / 160.0).clamp(0.0, 1.0) as f32
+            } else {
+                0.0
+            };
+            let head_alpha = evaluated.alpha * (1.0 - head_after);
+            let head_scale = if matches!(evaluated.object.kind, HitObjectKind::Slider(_)) {
+                1.0 + 0.25 * head_after
+            } else {
+                evaluated.hit_scale
+            };
+            let tint = with_alpha(colour(evaluated.object.combo_colour), head_alpha);
             let offset = evaluated.stack_offset;
-            let centre = self.playfield([
+            let centre = self.playfield(map_point(
                 evaluated.object.position[0] + offset[0],
                 evaluated.object.position[1] + offset[1],
-            ]);
+            ));
             match &evaluated.object.kind {
                 HitObjectKind::Circle | HitObjectKind::Slider(_) => {
-                    let diameter = radius * 2.0 * evaluated.hit_scale;
-                    if !self.draw_asset("hitcircle", centre, diameter, tint, 0.0) {
-                        self.painter.circle_filled(
-                            centre,
-                            self.length(radius * 0.94 * evaluated.hit_scale),
-                            tint,
-                        );
-                    }
-                    if !overlay_above_number
-                        && !self.draw_asset(
-                            "hitcircleoverlay",
-                            centre,
-                            diameter,
-                            Color32::from_white_alpha((evaluated.alpha * 255.0) as u8),
-                            0.0,
-                        )
-                    {
-                        self.painter.circle_stroke(
-                            centre,
-                            self.length(radius * 0.96),
-                            Stroke::new(self.length(2.0).max(1.0), tint),
-                        );
-                    }
-                    let number_rect =
-                        Rect::from_center_size(centre, Vec2::splat(self.length(diameter * 0.49)));
-                    if !self.draw_number(
-                        hit_digit_element(self.project),
-                        evaluated.object.id,
-                        &evaluated.object.combo_number.to_string(),
-                        number_rect,
-                        Color32::from_white_alpha((evaluated.alpha * 255.0) as u8),
-                        NumberAlign::Center,
-                        hit_circle_overlap(self.project),
-                    ) {
-                        self.painter.text(
-                            centre,
-                            Align2::CENTER_CENTER,
-                            evaluated.object.combo_number.to_string(),
-                            theme::mono_font(self.length(diameter * 0.45).max(8.0)),
-                            Color32::from_white_alpha((evaluated.alpha * 255.0) as u8),
-                        );
-                    }
-                    if overlay_above_number
-                        && !self.draw_asset(
-                            "hitcircleoverlay",
-                            centre,
-                            diameter,
-                            Color32::from_white_alpha((evaluated.alpha * 255.0) as u8),
-                            0.0,
-                        )
-                    {
-                        self.painter.circle_stroke(
-                            centre,
-                            self.length(radius * 0.96),
-                            Stroke::new(self.length(2.0).max(1.0), tint),
-                        );
+                    if head_alpha > 0.01 {
+                        let diameter = radius * 2.0 * head_scale;
+                        if !self.draw_asset("hitcircle", centre, diameter, tint, 0.0) {
+                            self.painter.circle_filled(
+                                centre,
+                                self.length(radius * 0.94 * head_scale),
+                                tint,
+                            );
+                        }
+                        if !overlay_above_number
+                            && !self.draw_asset(
+                                "hitcircleoverlay",
+                                centre,
+                                diameter,
+                                Color32::from_white_alpha((head_alpha * 255.0) as u8),
+                                0.0,
+                            )
+                        {
+                            self.painter.circle_stroke(
+                                centre,
+                                self.length(radius * 0.96 * head_scale),
+                                Stroke::new(self.length(2.0).max(1.0), tint),
+                            );
+                        }
+                        let number_rect =
+                            Rect::from_center_size(centre, Vec2::splat(self.length(diameter * 0.49)));
+                        if !self.draw_number(
+                            hit_digit_element(self.project),
+                            evaluated.object.id,
+                            &evaluated.object.combo_number.to_string(),
+                            number_rect,
+                            Color32::from_white_alpha((head_alpha * 255.0) as u8),
+                            NumberAlign::Center,
+                            hit_circle_overlap(self.project),
+                        ) {
+                            self.painter.text(
+                                centre,
+                                Align2::CENTER_CENTER,
+                                evaluated.object.combo_number.to_string(),
+                                theme::mono_font(self.length(diameter * 0.45).max(8.0)),
+                                Color32::from_white_alpha((head_alpha * 255.0) as u8),
+                            );
+                        }
+                        if overlay_above_number
+                            && !self.draw_asset(
+                                "hitcircleoverlay",
+                                centre,
+                                diameter,
+                                Color32::from_white_alpha((head_alpha * 255.0) as u8),
+                                0.0,
+                            )
+                        {
+                            self.painter.circle_stroke(
+                                centre,
+                                self.length(radius * 0.96 * head_scale),
+                                Stroke::new(self.length(2.0).max(1.0), tint),
+                            );
+                        }
                     }
                     if matches!(evaluated.object.kind, HitObjectKind::Circle)
                         && self.project.preview.show_approach
@@ -679,11 +770,12 @@ impl Renderer<'_> {
                         radius * 2.45,
                         Color32::from_white_alpha((evaluated.alpha * 190.0) as u8),
                     );
-                    if !self.draw_animated(
+                    if !self.draw_animated_rotated(
                         "sliderb",
                         ball,
                         radius * 1.82,
                         Color32::from_white_alpha((evaluated.alpha * 255.0) as u8),
+                        evaluated.slider_angle.unwrap_or(0.0),
                     ) {
                         self.painter.circle_filled(
                             ball,
@@ -1460,6 +1552,17 @@ impl Renderer<'_> {
     }
 
     fn draw_animated(&mut self, id: &str, centre: Pos2, logical_size: f32, tint: Color32) -> bool {
+        self.draw_animated_rotated(id, centre, logical_size, tint, 0.0)
+    }
+
+    fn draw_animated_rotated(
+        &mut self,
+        id: &str,
+        centre: Pos2,
+        logical_size: f32,
+        tint: Color32,
+        rotation: f32,
+    ) -> bool {
         let Some(source) = self.project.selected_source(id) else {
             return false;
         };
@@ -1497,7 +1600,14 @@ impl Renderer<'_> {
             ready,
         );
         if frame == 0 {
-            self.paint_mix(&mix, centre, logical_size, reference_canvas(id), tint, 0.0)
+            self.paint_mix(
+                &mix,
+                centre,
+                logical_size,
+                reference_canvas(id),
+                tint,
+                rotation,
+            )
         } else if let Some(previous) = &mix.previous {
             let previous_drawn = self.paint_file(
                 previous,
@@ -1505,7 +1615,7 @@ impl Renderer<'_> {
                 logical_size,
                 reference_canvas(id),
                 with_alpha(tint, 1.0 - mix.progress),
-                0.0,
+                rotation,
             );
             let current_drawn = self.paint_file(
                 &current,
@@ -1513,7 +1623,7 @@ impl Renderer<'_> {
                 logical_size,
                 reference_canvas(id),
                 with_alpha(tint, mix.progress),
-                0.0,
+                rotation,
             );
             previous_drawn || current_drawn
         } else {
@@ -1523,7 +1633,7 @@ impl Renderer<'_> {
                 logical_size,
                 reference_canvas(id),
                 tint,
-                0.0,
+                rotation,
             )
         }
     }

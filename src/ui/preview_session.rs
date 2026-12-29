@@ -10,6 +10,8 @@ pub struct PreviewSession {
     pub map_set: Option<BeatmapSetDocument>,
     pub map_index: usize,
     pub replay: Option<ReplayTrack>,
+    /// Исходный путь к активному файлу `.osr` (для `danser` и повторной синхронизации).
+    pub replay_path: Option<PathBuf>,
     /// Реплей выбран вручную из библиотеки: MD5 мог не совпасть,
     /// поэтому в интерфейсе показывается предупреждение.
     pub replay_manual: bool,
@@ -20,6 +22,7 @@ pub struct PreviewSession {
     pub map_request: u64,
     pub replay_request: u64,
     last_frame: Option<f64>,
+    last_audio_pos_ms: Option<f64>,
 }
 
 impl PreviewSession {
@@ -29,6 +32,7 @@ impl PreviewSession {
             map_set: None,
             map_index: 0,
             replay: None,
+            replay_path: None,
             replay_manual: false,
             replay_library: ReplayLibrary::default(),
             cache_root,
@@ -37,6 +41,7 @@ impl PreviewSession {
             map_request: 0,
             replay_request: 0,
             last_frame: None,
+            last_audio_pos_ms: None,
         }
     }
 
@@ -49,12 +54,14 @@ impl PreviewSession {
         self.map_set = Some(set);
         self.map_index = 0;
         self.replay = None;
+        self.replay_path = None;
         self.replay_manual = false;
         self.replay_generation = self.replay_generation.wrapping_add(1);
         self.state.mode = PreviewMode::Map;
         self.state.time = 0.0;
         self.state.playing = false;
         self.last_frame = None;
+        self.last_audio_pos_ms = None;
     }
 
     pub fn select_map(&mut self, index: usize) {
@@ -69,24 +76,47 @@ impl PreviewSession {
         self.map_generation = self.map_generation.wrapping_add(1);
         self.map_index = index;
         self.replay = None;
+        self.replay_path = None;
         self.replay_manual = false;
         self.replay_generation = self.replay_generation.wrapping_add(1);
         self.state.time = 0.0;
         self.state.playing = false;
         self.last_frame = None;
+        self.last_audio_pos_ms = None;
     }
 
     pub fn set_replay(&mut self, replay: ReplayTrack) -> Result<(), String> {
-        self.bind_replay(replay, false)
+        self.bind_replay(replay, None, false)
+    }
+
+    pub fn set_replay_with_path(
+        &mut self,
+        replay: ReplayTrack,
+        path: PathBuf,
+    ) -> Result<(), String> {
+        self.bind_replay(replay, Some(path), false)
     }
 
     /// Ручная привязка из библиотеки: MD5 не проверяется, но режим реплея
     /// по-прежнему должен быть osu!standard. Время и воспроизведение сохраняются.
     pub fn set_replay_manual(&mut self, replay: ReplayTrack) -> Result<(), String> {
-        self.bind_replay(replay, true)
+        self.bind_replay(replay, None, true)
     }
 
-    fn bind_replay(&mut self, replay: ReplayTrack, manual: bool) -> Result<(), String> {
+    pub fn set_replay_manual_with_path(
+        &mut self,
+        replay: ReplayTrack,
+        path: PathBuf,
+    ) -> Result<(), String> {
+        self.bind_replay(replay, Some(path), true)
+    }
+
+    fn bind_replay(
+        &mut self,
+        replay: ReplayTrack,
+        path: Option<PathBuf>,
+        manual: bool,
+    ) -> Result<(), String> {
         let Some(map) = self.current_map() else {
             return Err("Карта не выбрана: сначала откройте .osu или .osz, затем реплей.".into());
         };
@@ -110,6 +140,7 @@ impl PreviewSession {
         // ограничивается длительностью выбранного реплея. Воспроизведение не сбрасывается.
         self.replay_generation = self.replay_generation.wrapping_add(1);
         self.replay = Some(replay);
+        self.replay_path = path;
         self.replay_manual = manual;
         self.state.mode = PreviewMode::Replay;
         let duration = self.duration();
@@ -118,6 +149,7 @@ impl PreviewSession {
             self.state.playing = false;
         }
         self.last_frame = None;
+        self.last_audio_pos_ms = None;
         Ok(())
     }
 
@@ -158,8 +190,10 @@ impl PreviewSession {
             PreviewMode::Layout => 6000.0,
             PreviewMode::Map => map_end,
             PreviewMode::Replay => {
-                let map_scaled = map_end / self.replay_rate();
-                map_scaled.max(self.replay.as_ref().map_or(0.0, ReplayTrack::duration))
+                // В формате .osr метки кадров записаны в таймлайне карты,
+                // поэтому обе длительности переводятся в реальное время делением на rate.
+                let replay_end = self.replay.as_ref().map_or(0.0, ReplayTrack::duration);
+                map_end.max(replay_end) / self.replay_rate()
             }
         }
     }
@@ -170,17 +204,20 @@ impl PreviewSession {
         }
         self.state.playing = !self.state.playing;
         self.last_frame = None;
+        self.last_audio_pos_ms = None;
     }
 
     pub fn replay_from_start(&mut self) {
         self.state.time = 0.0;
         self.state.playing = true;
         self.last_frame = None;
+        self.last_audio_pos_ms = None;
     }
 
     pub fn seek(&mut self, time: f64) {
         self.state.seek(time, self.duration());
         self.last_frame = None;
+        self.last_audio_pos_ms = None;
     }
 
     pub fn advance(&mut self, context: &egui::Context) {
@@ -191,12 +228,35 @@ impl PreviewSession {
         let now = context.input(|input| input.time);
         let elapsed = self
             .last_frame
-            .map_or(0.0, |last| (now - last).clamp(0.0, 0.1));
+            .map_or(0.0, |last| (now - last).clamp(0.0, 2.0));
         self.last_frame = Some(now);
         let duration = self.duration();
         self.state.advance(elapsed * 1000.0, duration);
         if self.state.playing {
             context.request_repaint_after(std::time::Duration::from_millis(16));
+        }
+    }
+
+    /// Подтягивает часы сцены к фактической позиции воспроизводимого аудио
+    /// (audio master clock), чтобы при просадках FPS не возникал рассинхрон.
+    pub fn sync_from_audio(&mut self, audio_position_ms: f64) {
+        if !self.state.playing || !audio_position_ms.is_finite() {
+            return;
+        }
+        if self
+            .last_audio_pos_ms
+            .is_some_and(|prev| (prev - audio_position_ms).abs() < 1.0)
+        {
+            return;
+        }
+        self.last_audio_pos_ms = Some(audio_position_ms);
+        let target = audio_position_ms / self.replay_rate();
+        let duration = self.duration();
+        if duration > 0.0 && target >= duration {
+            self.state.time = duration;
+            self.state.playing = false;
+        } else {
+            self.state.seek(target, duration);
         }
     }
 
@@ -313,8 +373,9 @@ mod tests {
         let md5 = session.current_map().unwrap().md5.clone();
         session.set_mode(PreviewMode::Map);
         session.seek(1800.0);
-        // Карта заканчивается на 2000 мс; при DT (1.5x) это ~1333.3 мс реального времени.
-        session.set_replay(replay(&md5, 0, 64, 1500.0)).unwrap();
+        // Карта заканчивается на 2000 мс, кадры реплея в таймлайне карты до 2250 мс;
+        // при DT (1.5x) это 2250 / 1.5 = 1500 мс реального времени.
+        session.set_replay(replay(&md5, 0, 64, 2250.0)).unwrap();
         assert!((session.duration() - 1500.0).abs() < 1e-6);
         assert!((session.state.time - 1500.0).abs() < 1e-6);
         assert_eq!(session.replay_rate(), 1.5);

@@ -87,11 +87,17 @@ pub struct EvaluatedScene<'a> {
     pub map_time: f64,
     /// Множитель скорости от модов: 1.5 для DT/NC, 0.75 для HT, иначе 1.0.
     pub rate: f64,
+    /// Эффективный CS с учётом HR/EZ.
+    pub circle_size: f32,
+    /// Включён ли HardRock (инверсия Y объектов и слайдеров).
+    pub hard_rock: bool,
     pub objects: Vec<EvaluatedObject<'a>>,
     pub cursor: Option<CursorSample>,
     pub cursor_trail: Vec<CursorSample>,
 }
 
+pub const MOD_EASY: u32 = 2;
+pub const MOD_HARD_ROCK: u32 = 16;
 pub const MOD_DOUBLE_TIME: u32 = 64;
 pub const MOD_HALF_TIME: u32 = 256;
 pub const MOD_NIGHT_CORE: u32 = 512;
@@ -182,6 +188,8 @@ pub fn evaluate_scene_with_manual<'a>(
             time: state.time,
             map_time: state.time,
             rate: 1.0,
+            circle_size: map.difficulty.circle_size,
+            hard_rock: false,
             objects: Vec::new(),
             cursor: None,
             cursor_trail: Vec::new(),
@@ -195,9 +203,26 @@ pub fn evaluate_scene_with_manual<'a>(
             })
         })
         .flatten();
-    let rate = compatible_replay.map_or(1.0, |track| replay_rate(track.metadata.mods));
+    let mods = compatible_replay.map_or(0, |track| track.metadata.mods);
+    let rate = replay_rate(mods);
+    let hard_rock = mods & MOD_HARD_ROCK != 0;
+    let easy = mods & MOD_EASY != 0;
+    let circle_size = if hard_rock {
+        (map.difficulty.circle_size * 1.3).min(10.0)
+    } else if easy {
+        map.difficulty.circle_size * 0.5
+    } else {
+        map.difficulty.circle_size
+    };
+    let approach_rate = if hard_rock {
+        (map.difficulty.approach_rate * 1.4).min(10.0)
+    } else if easy {
+        map.difficulty.approach_rate * 0.5
+    } else {
+        map.difficulty.approach_rate
+    };
     let map_time = state.time * rate;
-    let preempt = approach_preempt(map.difficulty.approach_rate);
+    let preempt = approach_preempt(approach_rate);
     let fade_in = preempt * 2.0 / 3.0;
     let objects = map
         .hit_objects
@@ -233,7 +258,14 @@ pub fn evaluate_scene_with_manual<'a>(
                 }
                 HitObjectKind::Spinner => ([256.0, 192.0], None, None),
             };
-            let position = [base_pos[0] + stack_offset[0], base_pos[1] + stack_offset[1]];
+            let position = [
+                base_pos[0] + stack_offset[0],
+                if hard_rock {
+                    384.0 - (base_pos[1] + stack_offset[1])
+                } else {
+                    base_pos[1] + stack_offset[1]
+                },
+            ];
             let approach_scale =
                 (age < 0.0).then(|| 1.0 + 3.0 * (-age / preempt).clamp(0.0, 1.0) as f32);
             let approach_alpha = if age < 0.0 {
@@ -254,16 +286,18 @@ pub fn evaluate_scene_with_manual<'a>(
             }
         })
         .collect();
-    // Кадры реплея уже записаны в реальном времени с учётом модов, поэтому
-    // курсор ищется по state.time, а не по map_time.
-    let cursor = compatible_replay.and_then(|track| track.cursor_at(state.time));
+    // В формате .osr метки времени кадров записаны в таймлайне карты (beatmap/audio time),
+    // поэтому при DT/NC/HT курсор ищется по map_time, синхронно с объектами и аудио.
+    let cursor = compatible_replay.and_then(|track| track.cursor_at(map_time));
     let cursor_trail = compatible_replay
-        .map(|track| track.cursor_trail_at(state.time, 14, 150.0))
+        .map(|track| track.cursor_trail_at(map_time, 14, 150.0))
         .unwrap_or_default();
     EvaluatedScene {
         time: state.time,
         map_time,
         rate,
+        circle_size,
+        hard_rock,
         objects,
         cursor,
         cursor_trail,

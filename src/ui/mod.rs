@@ -1,5 +1,6 @@
 mod app;
 mod audio;
+mod danser;
 mod icons;
 mod intro;
 mod motion;
@@ -8,6 +9,7 @@ mod preview_audio;
 mod preview_session;
 mod scale;
 mod settings;
+mod slider_gl;
 mod texture;
 mod theme;
 mod widgets;

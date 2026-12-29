@@ -111,6 +111,11 @@ impl PreviewAudio {
         self.player.is_some()
     }
 
+    /// Закончилось ли воспроизведение текущего трека.
+    pub fn is_empty(&self) -> bool {
+        self.player.as_ref().is_none_or(Player::empty)
+    }
+
     /// Синхронизирует аудио с таймлайном сессии.
     ///
     /// `path = None` означает «звук карты сейчас не нужен» (макет или другая

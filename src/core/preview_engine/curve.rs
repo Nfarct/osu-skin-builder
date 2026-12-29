@@ -146,12 +146,12 @@ fn circular_arc(points: &[[f32; 2]]) -> Option<Vec<[f32; 2]>> {
     let middle = (b[1] - centre[1]).atan2(b[0] - centre[0]);
     let end = (c[1] - centre[1]).atan2(c[0] - centre[0]);
     let tau = std::f32::consts::TAU;
-    let counter_clockwise = normalize(end - start, tau) > normalize(middle - start, tau)
-        && normalize(middle - start, tau) > 0.0;
-    let sweep = if counter_clockwise {
-        -normalize(start - end, tau)
+    let ccw_end = normalize(end - start, tau);
+    let ccw_mid = normalize(middle - start, tau);
+    let sweep = if ccw_mid > 0.0 && ccw_mid < ccw_end {
+        ccw_end
     } else {
-        normalize(end - start, tau)
+        ccw_end - tau
     };
     let steps = ((radius * sweep.abs()) as usize).clamp(24, 4096);
     Some(
@@ -218,7 +218,7 @@ fn extend_to_length(points: &mut Vec<[f32; 2]>, target: f32) {
     }
     let direction = normalized(subtract(points[points.len() - 1], points[points.len() - 2]));
     while current < target {
-        let next = (current + 1.0).min(target);
+        let next = (current + 4.0).min(target);
         let last = points[points.len() - 1];
         points.push(add(last, multiply(direction, next - current)));
         current = next;
@@ -296,6 +296,22 @@ mod tests {
             vec![[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0]],
             std::f32::consts::PI,
         );
+        let mid = path.position_at_progress(0.5);
+        assert!(mid[0].abs() < 0.05 && (mid[1] - 1.0).abs() < 0.05);
+        let end = path.position_at_progress(1.0);
+        assert!((end[0] + 1.0).abs() < 0.01);
+        assert!(end[1].abs() < 0.01);
+    }
+
+    #[test]
+    fn circle_path_handles_reverse_orientation() {
+        let path = SliderPath::new(
+            CurveKind::PerfectCircle,
+            vec![[1.0, 0.0], [0.0, -1.0], [-1.0, 0.0]],
+            std::f32::consts::PI,
+        );
+        let mid = path.position_at_progress(0.5);
+        assert!(mid[0].abs() < 0.05 && (mid[1] + 1.0).abs() < 0.05);
         let end = path.position_at_progress(1.0);
         assert!((end[0] + 1.0).abs() < 0.01);
         assert!(end[1].abs() < 0.01);

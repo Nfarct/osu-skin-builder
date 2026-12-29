@@ -15,17 +15,20 @@ pub struct UiSettings {
     pub show_intro: bool,
     pub decorative_effects: bool,
     pub preview_volume: f32,
+    pub danser_path: Option<PathBuf>,
     pub preview: PreviewSettings,
 }
 
 impl Default for UiSettings {
     fn default() -> Self {
+        let default_danser = PathBuf::from(r"E:\danser\danser-cli.exe");
         Self {
             interface_scale: 1.0,
             reduced_motion: false,
             show_intro: true,
             decorative_effects: true,
             preview_volume: 0.35,
+            danser_path: default_danser.is_file().then_some(default_danser),
             preview: PreviewSettings::default(),
         }
     }
@@ -98,6 +101,7 @@ mod tests {
             show_intro: false,
             decorative_effects: false,
             preview_volume: 0.45,
+            danser_path: None,
             preview: PreviewSettings {
                 background_dim: 0.4,
                 circle_size: 6.0,

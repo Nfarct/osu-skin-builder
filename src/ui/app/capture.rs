@@ -609,6 +609,18 @@ impl Capture {
             0 => self.stage = 200,
             200 => {
                 app.disable_intro();
+                if let Some(skin_path) = std::env::var_os("OSB_CAPTURE_SKIN").map(PathBuf::from)
+                    && let Ok(source) = osu_skin_builder::core::importer::import_path(&skin_path, 1)
+                {
+                    let id = source.id;
+                    app.project.sources.push(source);
+                    app.active_skin = Some(id);
+                    app.next_source_id = 2;
+                    for category in Category::ALL {
+                        registry::take_all(&mut app.project, category, id);
+                    }
+                    app.selection_changed();
+                }
                 let path = self
                     .real_map
                     .clone()
@@ -660,7 +672,7 @@ impl Capture {
                                 replay.metadata.beatmap_md5,
                                 replay.frames.last().map(|frame| frame.time).unwrap_or(0.0),
                             );
-                            match app.preview_session.set_replay(replay) {
+                            match app.preview_session.set_replay_with_path(replay, path.clone()) {
                                 Ok(()) => {
                                     self.real_replay_bound = true;
                                     self.notes
